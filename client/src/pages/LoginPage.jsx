@@ -55,14 +55,21 @@ export default function LoginPage({ onLogin }) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [mismatchRole, setMismatchRole] = useState(null);
   const [loading, setLoading] = useState(false);
 
-  const { login } = useAuth();
+  const { login, logout } = useAuth();
   const navigate = useNavigate();
+
+  const resetFeedback = () => {
+    if (error) setError('');
+    if (mismatchRole) setMismatchRole(null);
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setMismatchRole(null);
 
     if (!identifiant.trim() || !password) {
       setError('Veuillez renseigner votre identifiant et votre mot de passe.');
@@ -74,6 +81,19 @@ export default function LoginPage({ onLogin }) {
       const loggedUser = onLogin
         ? await onLogin({ identifiant, password, roleHint: rolePreselectionne })
         : await login({ identifiant, password, roleHint: rolePreselectionne });
+
+      // Contrôle strict : si un espace est présélectionné, le rôle du compte doit correspondre
+      if (roleConfig && loggedUser?.role && loggedUser.role !== rolePreselectionne) {
+        if (typeof logout === 'function') {
+          await logout();
+        }
+        const actualRoleLabel = ROLE_CONFIGS[loggedUser.role]?.label || loggedUser.role;
+        setMismatchRole(loggedUser.role);
+        setError(
+          `Ce compte est rattaché à l’${actualRoleLabel} et ne peut pas se connecter depuis l’${roleConfig.label}.`
+        );
+        return;
+      }
 
       const destination = loggedUser?.role
         ? `/${loggedUser.role}`
@@ -225,6 +245,7 @@ export default function LoginPage({ onLogin }) {
                 </span>
                 <Link
                   to="/login"
+                  onClick={resetFeedback}
                   title="Revenir à la connexion générique"
                   className="text-xs font-medium text-[#5B6675] hover:text-[#0B2A5B] underline"
                 >
@@ -248,9 +269,18 @@ export default function LoginPage({ onLogin }) {
         {error && (
           <div
             role="alert"
-            className="rounded-lg bg-[#C8102E]/10 border border-[#C8102E] px-4 py-3 text-sm font-medium text-[#C8102E]"
+            className="rounded-lg bg-[#C8102E]/10 border border-[#C8102E] px-4 py-3 text-sm font-medium text-[#C8102E] space-y-2"
           >
-            {error}
+            <p>{error}</p>
+            {mismatchRole && ROLE_CONFIGS[mismatchRole] && (
+              <Link
+                to={`/login?role=${mismatchRole}`}
+                onClick={resetFeedback}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B2A5B] underline hover:text-[#0B4F9E]"
+              >
+                Basculer vers l’{ROLE_CONFIGS[mismatchRole].label} →
+              </Link>
+            )}
           </div>
         )}
 
@@ -271,7 +301,10 @@ export default function LoginPage({ onLogin }) {
               placeholder={roleConfig ? roleConfig.placeholder : 'identifiant@dossicom.tn'}
               required
               value={identifiant}
-              onChange={(e) => setIdentifiant(e.target.value)}
+              onChange={(e) => {
+                setIdentifiant(e.target.value);
+                resetFeedback();
+              }}
               className="w-full rounded-lg border border-[#D5DEEA] bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0B4F9E] focus:outline-none focus:ring-2 focus:ring-[#0B4F9E]/20"
             />
           </div>
@@ -292,7 +325,10 @@ export default function LoginPage({ onLogin }) {
                 placeholder="••••••••••••"
                 required
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  resetFeedback();
+                }}
                 className="w-full rounded-lg border border-[#D5DEEA] bg-white px-3.5 py-2.5 pr-16 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0B4F9E] focus:outline-none focus:ring-2 focus:ring-[#0B4F9E]/20"
               />
               <button
@@ -320,11 +356,12 @@ export default function LoginPage({ onLogin }) {
           <div className="text-center">
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                setMismatchRole(null);
                 setError(
                   'Veuillez contacter l’accueil ou le responsable du service pour réinitialiser votre accès.'
-                )
-              }
+                );
+              }}
               className="text-xs font-medium text-[#0B4F9E] hover:underline cursor-pointer"
             >
               Mot de passe oublié ?

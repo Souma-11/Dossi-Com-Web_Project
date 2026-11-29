@@ -62,14 +62,26 @@ export default function RegisterPage() {
 
     setLoading(true);
 
+    const nomTrim = formData.nom.trim();
+    const prenomTrim = formData.prenom.trim();
+    const fullName = `${prenomTrim} ${nomTrim}`.trim();
+    const cleanEmail = formData.email.trim().toLowerCase();
+    const cleanPhone = formData.telephone.trim();
+
     const payload = {
-      nom: formData.nom.trim(),
-      prenom: formData.prenom.trim(),
+      nom: nomTrim,
+      prenom: prenomTrim,
+      name: fullName,
+      nomComplet: fullName,
       dateNaissance: formData.dateNaissance,
       date_naissance: formData.dateNaissance,
-      telephone: formData.telephone.trim(),
-      email: formData.email.trim().toLowerCase(),
+      telephone: cleanPhone,
+      tel: cleanPhone,
+      email: cleanEmail,
+      identifiant: cleanEmail,
       password: formData.password,
+      motDePasse: formData.password,
+      mot_de_passe: formData.password,
       role: 'patient',
     };
 
@@ -80,8 +92,12 @@ export default function RegisterPage() {
         return;
       }
 
-      const apiBase = import.meta.env.VITE_API_URL || '';
-      const response = await fetch(`${apiBase}/api/auth/register`, {
+      const rawApiBase = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+      const registerUrl = rawApiBase.endsWith('/api')
+        ? `${rawApiBase}/auth/register`
+        : `${rawApiBase}/api/auth/register`;
+
+      const response = await fetch(registerUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -96,7 +112,11 @@ export default function RegisterPage() {
       }
 
       if (typeof auth?.login === 'function') {
-        await auth.login(payload.email, payload.password, 'patient');
+        await auth.login({
+          identifiant: cleanEmail,
+          password: formData.password,
+          roleHint: 'patient',
+        });
         navigate('/patient', { replace: true });
       } else {
         navigate('/login?role=patient', { replace: true });

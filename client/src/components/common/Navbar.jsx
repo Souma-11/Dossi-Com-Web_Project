@@ -65,6 +65,13 @@ export default function Navbar() {
   const scrollToTop = () => {
     setMobileOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+  };
+
+  const handleLogoClick = () => {
+    scrollToTop();
+    window.dispatchEvent(new Event('dossicom:db-updated'));
   };
 
   // Navigation centrale limitée à 3 liens courts sur une seule ligne
@@ -129,12 +136,12 @@ export default function Navbar() {
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-[#D5DEEA]">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-[72px] flex items-center justify-between gap-4">
-        {/* 1. Logo officiel Dossi'Com -> Retour en haut de l'accueil public */}
+        {/* 1. Logo officiel Dossi'Com -> Retour en haut du tableau de bord public */}
         <Link
           to="/"
-          onClick={scrollToTop}
-          title="Retour à l’accueil public Dossi’Com"
-          className="flex items-center gap-2.5 shrink-0 transition-opacity hover:opacity-90"
+          onClick={handleLogoClick}
+          title="Retour au tableau de bord public Dossi’Com"
+          className="relative z-10 flex items-center gap-2.5 shrink-0 transition-opacity hover:opacity-90 cursor-pointer"
         >
           <svg
             className="w-9 h-9"
@@ -214,7 +221,7 @@ export default function Navbar() {
             <Link
               to="/login"
               onClick={scrollToTop}
-              className="btn-primary px-5 py-2.5 text-sm whitespace-nowrap"
+              className="inline-flex items-center justify-center rounded-lg bg-[#0E7C86] hover:bg-[#1FAFB5] text-white font-semibold shadow-sm transition-colors px-5 py-2.5 text-sm whitespace-nowrap"
             >
               Extranet
             </Link>
@@ -335,7 +342,7 @@ export default function Navbar() {
               <Link
                 to="/login"
                 onClick={scrollToTop}
-                className="btn-primary block w-full py-2.5 text-sm text-center"
+                className="block w-full rounded-lg bg-[#0E7C86] hover:bg-[#1FAFB5] text-white font-semibold shadow-sm transition-colors py-2.5 text-sm text-center"
               >
                 Extranet
               </Link>

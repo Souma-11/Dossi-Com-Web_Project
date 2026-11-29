@@ -32,6 +32,7 @@ const ESPACE_PREFIXES = [
   '/medecin',
   '/responsable',
   '/patient',
+  '/file-attente',
 ];
 
 function PageLoader() {
@@ -76,6 +77,18 @@ function AppLayout() {
             <Route path="/" element={<PublicDashboard stats={publicStats} />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
+
+            {/* File d'attente et ressources accessible aux personnels connectés */}
+            <Route
+              path="/file-attente"
+              element={
+                <ProtectedRoute
+                  allowedRoles={['accueil', 'infirmier', 'medecin', 'responsable']}
+                >
+                  <PublicDashboard stats={publicStats} />
+                </ProtectedRoute>
+              }
+            />
 
             {/* Espaces protégés par rôle */}
             <Route

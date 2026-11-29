@@ -34,6 +34,68 @@ function mapEtapePatient(statutSql) {
   return 0;
 }
 
+function normalizeText(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+function patientMatchesUser(patient, user) {
+  if (!patient || !user) return false;
+
+  const userIds = [user.id, user._id, user.patientId].filter(Boolean).map(String);
+  const itemIds = [patient.userId, patient.utilisateurId, patient.patientId]
+    .filter(Boolean)
+    .map(String);
+
+  if (userIds.length > 0 && itemIds.length > 0) {
+    return itemIds.some((id) => userIds.includes(id));
+  }
+
+  const userEmail = normalizeText(user.email || user.identifiant);
+  const itemEmail = normalizeText(patient.email || patient.patientEmail);
+  if (userEmail && itemEmail) {
+    return userEmail === itemEmail;
+  }
+
+  const patientFullA = normalizeText(`${patient.prenom || ''} ${patient.nom || ''}`);
+  const patientFullB = normalizeText(`${patient.nom || ''} ${patient.prenom || ''}`);
+  const userFull = normalizeText(
+    `${user.prenom || ''} ${user.nom || ''}`.trim() || user.name
+  );
+
+  if (userFull && (patientFullA || patientFullB)) {
+    return userFull === patientFullA || userFull === patientFullB;
+  }
+
+  return false;
+}
+
+function reclamationMatchesUser(rec, user) {
+  if (!rec || !user) return false;
+
+  const userIds = [user.id, user._id, user.patientId].filter(Boolean).map(String);
+  const recIds = [rec.userId, rec.patientId, rec.auteurId].filter(Boolean).map(String);
+
+  if (userIds.length > 0 && recIds.length > 0) {
+    if (recIds.some((id) => userIds.includes(id))) {
+      return true;
+    }
+  }
+
+  const userEmail = normalizeText(user.email || user.identifiant);
+  const recEmail = normalizeText(rec.patientEmail || rec.email || rec.auteurEmail);
+
+  if (userEmail && recEmail) {
+    return userEmail === recEmail;
+  }
+
+  return false;
+}
+
 export const urgenceService = {
   async getPublicStats() {
     const token = localStorage.getItem('token');
@@ -296,51 +358,55 @@ export const urgenceService = {
     window.dispatchEvent(new Event('dossicom:db-updated'));
   },
 
-  async getPatientDashboardData() {
-    const res = await apiRequest('/patients');
-    const db = getLocalDB();
-    const actif =
-      (res.patients || []).find((p) => p.statut !== 'sorti') ||
-      (res.patients || [])[0];
-
-    if (!actif) {
-      return {
-        passage: {
-          patientId: null,
-          numeroSuivi: 'Aucun dossier actif',
-          etapeIndex: 0,
-          positionFile: 0,
-          attenteEstimee: '—',
-          priorite: '—',
-          salle: 'Accueil',
-          medecin: '—',
-          consignes: ['Présentez-vous à l’accueil pour ouvrir un passage.'],
-        },
-        reclamations: db.reclamations || [],
-      };
+  async getPatientDashboardData(user = null) {
+    let patients;
+    try {
+      const res = await apiRequest('/patients');
+      patients = res.patients || [];
+    } catch {
+      patients = [];
     }
 
-    const position = res.filePosition || 1;
+    const db = getLocalDB();
+    const myPatients = user
+      ? patients.filter((p) => patientMatchesUser(p, user))
+      : [];
+
+    const actif = myPatients.find((p) => p.statut !== 'sorti') || null;
+    const historique = myPatients
+      .filter((p) => p.statut === 'sorti')
+      .map((p) => ({
+        id: p.id,
+        numero: p.numeroDossier,
+        date: p.dateSortie || p.dateArrivee,
+        motif: p.dossierActif?.motifAdmission || 'Consultation aux urgences',
+        consignes: p.dossierActif?.compteRendu || p.dossierActif?.diagnostic || '',
+      }));
+
+    const reclamations = user
+      ? (db.reclamations || []).filter((r) => reclamationMatchesUser(r, user))
+      : [];
+
+    const dossierActif = actif
+      ? {
+          id: actif.id,
+          numero: actif.numeroDossier,
+          statut: actif.statut,
+          etapeIndex: mapEtapePatient(actif.statut),
+          motif: actif.dossierActif?.motifAdmission || 'Admission aux urgences',
+          niveauUrgence: actif.dossierActif?.priorite || null,
+          box: actif.litActuel?.numeroBox || null,
+          medecin: actif.dossierActif?.medecinResponsable?.name || null,
+          heureArrivee: formatHeure(actif.dateArrivee),
+          createdAt: actif.dateArrivee,
+          consignes: actif.dossierActif?.compteRendu || '',
+        }
+      : null;
+
     return {
-      passage: {
-        patientId: actif.id,
-        numeroSuivi: actif.numeroDossier,
-        etapeIndex: mapEtapePatient(actif.statut),
-        positionFile: position,
-        attenteEstimee: actif.statut === 'sorti' ? 'Terminé' : `${position * 15} min`,
-        priorite: actif.dossierActif?.priorite || 'En cours de triage',
-        salle: actif.litActuel?.numeroBox || 'Salle d’attente principale',
-        medecin:
-          actif.dossierActif?.medecinResponsable?.name ||
-          'Équipe médicale de garde',
-        consignes: actif.dossierActif?.compteRendu
-          ? [actif.dossierActif.compteRendu]
-          : [
-              'Restez en salle d’attente principale afin d’entendre votre appel.',
-              'Signalez immédiatement toute aggravation de vos symptômes.',
-            ],
-      },
-      reclamations: db.reclamations || [],
+      dossierActif,
+      historique,
+      reclamations,
     };
   },
 
@@ -364,42 +430,57 @@ export const urgenceService = {
     window.dispatchEvent(new Event('dossicom:db-updated'));
   },
 
-  async envoyerAvisOuReclamation({ type, message }) {
+  async envoyerAvisOuReclamation({ type, objet, message, user }) {
     const db = getLocalDB();
-    const nextId = String((db.reclamations?.length || 0) + 1).padStart(2, '0');
-    const libelleType = type === 'avis' ? 'Avis' : 'Réclamation';
+    const cleanMessage = String(message || '').trim();
+    const cleanObjet = String(objet || '').trim();
+    const normalizedType = normalizeText(type);
 
-    db.reclamations = [
-      {
-        id: nextId,
-        type: libelleType,
-        objet: message.slice(0, 36) + (message.length > 36 ? '…' : ''),
-        statut: 'Nouveau',
-        message,
-        reponse: 'En attente de lecture par le responsable.',
-      },
-      ...(db.reclamations || []),
-    ];
+    let libelleType = 'Réclamation';
+    if (normalizedType === 'avis') {
+      libelleType = 'Avis';
+    } else if (normalizedType.includes('sug')) {
+      libelleType = 'Suggestion';
+    }
+
+    const nouvelleEntree = {
+      id: `REC-${Date.now()}`,
+      type: libelleType,
+      objet:
+        cleanObjet ||
+        cleanMessage.slice(0, 36) + (cleanMessage.length > 36 ? '…' : ''),
+      statut: 'Nouveau',
+      message: cleanMessage,
+      reponse: 'En attente de lecture par le responsable.',
+      date: new Date().toISOString(),
+      userId: user?.id || user?._id || null,
+      patientEmail: (user?.email || user?.identifiant || '').trim().toLowerCase(),
+      patientNom:
+        `${user?.prenom || ''} ${user?.nom || ''}`.trim() ||
+        user?.name ||
+        'Patient',
+    };
+
+    db.reclamations = [nouvelleEntree, ...(db.reclamations || [])];
     saveLocalDB(db);
-    return db.reclamations;
+    window.dispatchEvent(new Event('dossicom:db-updated'));
+    return nouvelleEntree;
   },
 
   async getResponsableData() {
     const resPatients = await apiRequest('/patients');
-    // On récupère les lits depuis PostgreSQL
     const resLits = await apiRequest('/lits').catch(() => ({ data: [] }));
-    const db = getLocalDB(); 
-    
+    const db = getLocalDB();
+
     const list = resPatients.patients || [];
-    
-    // Formatage des lits pour l'affichage front
-    const salles = (resLits.data || []).map(lit => ({
+
+    const salles = (resLits.data || []).map((lit) => ({
       id: lit.id,
       nom: lit.codeBox,
       zone: lit.zone,
       etat: lit.statut === 'maintenance' ? 'maintenance' : 'operationnelle',
       patientActuel: lit.patientAffecte || null,
-      depuis: lit.statut === 'maintenance' ? 'Aujourd’hui' : '—'
+      depuis: lit.statut === 'maintenance' ? 'Aujourd’hui' : '—',
     }));
 
     const journal = list.map((p) => ({
@@ -415,7 +496,7 @@ export const urgenceService = {
 
     return {
       patientsEnAttente: list.filter((p) => p.statut !== 'sorti').length,
-      salles: salles.length > 0 ? salles : db.salles, // Fallback si pas de lits trouvés
+      salles: salles.length > 0 ? salles : db.salles,
       reclamations: db.reclamations || [],
       journal,
     };
@@ -428,17 +509,17 @@ export const urgenceService = {
       rec.statut = 'Traité';
       rec.reponse = texteReponse;
       saveLocalDB(db);
+      window.dispatchEvent(new Event('dossicom:db-updated'));
     }
   },
 
   async toggleMaintenanceSalle(salleId) {
     try {
-      // Appel PATCH sur la route PostgreSQL pour modifier le statut du lit
       await apiRequest(`/lits/${salleId}/statut`, {
         method: 'PATCH',
         body: JSON.stringify({
-          statut: 'maintenance'
-        })
+          statut: 'maintenance',
+        }),
       });
       window.dispatchEvent(new Event('dossicom:db-updated'));
     } catch (error) {
@@ -448,7 +529,7 @@ export const urgenceService = {
 
   async signalerProblemeService({ auteurRole, categorie, salle, urgence, description }) {
     const db = getLocalDB();
-    const nextId = String((db.reclamations?.length || 0) + 1).padStart(2, '0');
+    const nextId = `SIG-${Date.now()}`;
     const libelleRole = auteurRole === 'medecin' ? 'Médecin' : 'Infirmier';
     const nouveau = {
       id: nextId,
@@ -457,9 +538,11 @@ export const urgenceService = {
       statut: 'Nouveau',
       message: description.trim(),
       reponse: 'En attente de prise en charge par le responsable.',
+      date: new Date().toISOString(),
     };
     db.reclamations = [nouveau, ...(db.reclamations || [])];
     saveLocalDB(db);
+    window.dispatchEvent(new Event('dossicom:db-updated'));
     return nouveau;
   },
 };

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
 import AnimatedBackground from '../components/common/AnimatedBackground';
 
 const ESPACES = [
@@ -157,6 +158,8 @@ function EspaceCard({ espace }) {
 }
 
 export default function PublicDashboard({ stats }) {
+  const { user } = useAuth();
+
   const saturationVal = Math.min(100, parseNumericValue(stats?.saturation, 0));
   const medecinsVal = parseNumericValue(stats?.medecinsPresents, 0);
   const attenteVal = parseNumericValue(stats?.patientsAttente, 0);
@@ -308,15 +311,6 @@ export default function PublicDashboard({ stats }) {
               Situation du service en temps réel
             </p>
           </div>
-
-          <div className="relative z-10 shrink-0">
-            <Link
-              to="/login"
-              className="inline-flex items-center justify-center bg-[#0E7C86] hover:bg-[#1FAFB5] text-white font-semibold text-sm px-5 py-2.5 rounded-lg transition-colors"
-            >
-              Accéder à l’Extranet
-            </Link>
-          </div>
         </section>
 
         {/* 4 Indicateurs clés animés et réactifs selon les seuils */}
@@ -428,25 +422,27 @@ export default function PublicDashboard({ stats }) {
           </div>
         </section>
 
-        {/* Accès aux 5 espaces avec photos */}
-        <section
-          id="espaces"
-          className="animate-fade-up space-y-4"
-          style={{ animationDelay: '160ms' }}
-        >
-          <div className="flex items-center justify-between">
-            <h2>Accès aux espaces</h2>
-            <span className="text-caption hidden sm:inline">
-              Connexion sécurisée selon votre profil
-            </span>
-          </div>
+        {/* Accès aux 5 espaces avec photos (masqué lorsqu'un utilisateur est connecté) */}
+        {!user && (
+          <section
+            id="espaces"
+            className="animate-fade-up space-y-4"
+            style={{ animationDelay: '160ms' }}
+          >
+            <div className="flex items-center justify-between">
+              <h2>Accès aux espaces</h2>
+              <span className="text-caption hidden sm:inline">
+                Connexion sécurisée selon votre profil
+              </span>
+            </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-            {ESPACES.map((espace) => (
-              <EspaceCard key={espace.id} espace={espace} />
-            ))}
-          </div>
-        </section>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+              {ESPACES.map((espace) => (
+                <EspaceCard key={espace.id} espace={espace} />
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Votre parcours aux urgences */}
         <section
