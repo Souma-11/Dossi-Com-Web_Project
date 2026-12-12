@@ -20,6 +20,8 @@ export default function Navbar() {
   const [badgeCount, setBadgeCount] = useState(0);
 
   const role = user?.role || '';
+  const isLoginPage = location.pathname === '/login';
+  const isAuthPage = location.pathname === '/login' || location.pathname === '/register';
 
   useEffect(() => {
     let isMounted = true;
@@ -74,9 +76,15 @@ export default function Navbar() {
     window.dispatchEvent(new Event('dossicom:db-updated'));
   };
 
-  // Navigation centrale limitée à 3 liens courts sur une seule ligne
+  // Navigation centrale : masquée sur /login et /register pour garder un écran épuré
   const getNavItems = () => {
     if (!user) {
+      if (isAuthPage) return [];
+
+      if (location.pathname !== '/') {
+        return [{ to: '/', label: 'Accueil', end: true }];
+      }
+
       return [
         { to: '/', label: 'Accueil', end: true },
         { to: '/#service', label: 'Le service', isAnchor: true },
@@ -179,52 +187,65 @@ export default function Navbar() {
         </Link>
 
         {/* 2. Liens centraux sur une seule ligne */}
-        <nav
-          aria-label="Navigation principale"
-          className="hidden md:flex items-center gap-8"
-        >
-          {navItems.map((item) =>
-            item.isAnchor ? (
-              <a
-                key={item.to}
-                href={item.to}
-                className={`whitespace-nowrap py-6 text-sm font-medium transition-colors border-b-2 ${
-                  location.hash === item.to.replace('/', '')
-                    ? 'border-[#0B2A5B] text-[#0B2A5B] font-semibold'
-                    : 'border-transparent text-[#5B6675] hover:text-[#0B2A5B]'
-                }`}
-              >
-                {item.label}
-              </a>
-            ) : (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.end}
-                onClick={scrollToTop}
-                className={linkClassName}
-              >
-                <span>{item.label}</span>
-                {item.badge > 0 && (
-                  <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-[#C8102E] text-white text-[11px] font-bold tabular-nums">
-                    {item.badge}
-                  </span>
-                )}
-              </NavLink>
-            )
-          )}
-        </nav>
+        {navItems.length > 0 && (
+          <nav
+            aria-label="Navigation principale"
+            className="hidden md:flex items-center gap-8"
+          >
+            {navItems.map((item) =>
+              item.isAnchor ? (
+                <a
+                  key={item.to}
+                  href={item.to}
+                  className={`whitespace-nowrap py-6 text-sm font-medium transition-colors border-b-2 ${
+                    location.hash === item.to.replace('/', '')
+                      ? 'border-[#0B2A5B] text-[#0B2A5B] font-semibold'
+                      : 'border-transparent text-[#5B6675] hover:text-[#0B2A5B]'
+                  }`}
+                >
+                  {item.label}
+                </a>
+              ) : (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.end}
+                  onClick={scrollToTop}
+                  className={linkClassName}
+                >
+                  <span>{item.label}</span>
+                  {item.badge > 0 && (
+                    <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-[#C8102E] text-white text-[11px] font-bold tabular-nums">
+                      {item.badge}
+                    </span>
+                  )}
+                </NavLink>
+              )
+            )}
+          </nav>
+        )}
 
-        {/* 3. Zone droite : Extranet (visiteur) ou Profil cliquable + Déconnexion (connecté) */}
+        {/* 3. Zone droite */}
         <div className="hidden md:flex items-center gap-3 shrink-0">
           {!user ? (
-            <Link
-              to="/login"
-              onClick={scrollToTop}
-              className="inline-flex items-center justify-center rounded-lg bg-[#0E7C86] hover:bg-[#1FAFB5] text-white font-semibold shadow-sm transition-colors px-5 py-2.5 text-sm whitespace-nowrap"
-            >
-              Extranet
-            </Link>
+            isLoginPage ? (
+              <Link
+                to="/"
+                onClick={scrollToTop}
+                className="btn-secondary px-4 py-2 text-sm whitespace-nowrap inline-flex items-center gap-1.5"
+              >
+                <span aria-hidden="true">←</span>
+                <span>Tableau public</span>
+              </Link>
+            ) : (
+              <Link
+                to="/login"
+                onClick={scrollToTop}
+                className="inline-flex items-center justify-center rounded-lg bg-[#0E7C86] hover:bg-[#1FAFB5] text-white font-semibold shadow-sm transition-colors px-5 py-2.5 text-sm whitespace-nowrap"
+              >
+                Extranet
+              </Link>
+            )
           ) : (
             <>
               <Link
@@ -301,51 +322,63 @@ export default function Navbar() {
             </Link>
           )}
 
-          <nav className="flex flex-col space-y-1">
-            {navItems.map((item) =>
-              item.isAnchor ? (
-                <a
-                  key={item.to}
-                  href={item.to}
-                  onClick={() => setMobileOpen(false)}
-                  className="px-3 py-2 rounded-lg text-sm font-medium text-[#5B6675] hover:bg-[#EEF3F9] hover:text-[#0B2A5B]"
-                >
-                  {item.label}
-                </a>
-              ) : (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.end}
-                  onClick={scrollToTop}
-                  className={({ isActive }) =>
-                    `flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium ${
-                      isActive && !location.hash
-                        ? 'bg-[#EEF3F9] text-[#0B2A5B] font-semibold'
-                        : 'text-[#5B6675] hover:bg-[#EEF3F9] hover:text-[#0B2A5B]'
-                    }`
-                  }
-                >
-                  <span>{item.label}</span>
-                  {item.badge > 0 && (
-                    <span className="px-2 py-0.5 rounded-full bg-[#C8102E] text-white text-xs font-bold tabular-nums">
-                      {item.badge}
-                    </span>
-                  )}
-                </NavLink>
-              )
-            )}
-          </nav>
+          {navItems.length > 0 && (
+            <nav className="flex flex-col space-y-1">
+              {navItems.map((item) =>
+                item.isAnchor ? (
+                  <a
+                    key={item.to}
+                    href={item.to}
+                    onClick={() => setMobileOpen(false)}
+                    className="px-3 py-2 rounded-lg text-sm font-medium text-[#5B6675] hover:bg-[#EEF3F9] hover:text-[#0B2A5B]"
+                  >
+                    {item.label}
+                  </a>
+                ) : (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    end={item.end}
+                    onClick={scrollToTop}
+                    className={({ isActive }) =>
+                      `flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium ${
+                        isActive && !location.hash
+                          ? 'bg-[#EEF3F9] text-[#0B2A5B] font-semibold'
+                          : 'text-[#5B6675] hover:bg-[#EEF3F9] hover:text-[#0B2A5B]'
+                      }`
+                    }
+                  >
+                    <span>{item.label}</span>
+                    {item.badge > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-[#C8102E] text-white text-xs font-bold tabular-nums">
+                        {item.badge}
+                      </span>
+                    )}
+                  </NavLink>
+                )
+              )}
+            </nav>
+          )}
 
-          <div className="pt-2 border-t border-[#D5DEEA]">
+          <div className={navItems.length > 0 ? 'pt-2 border-t border-[#D5DEEA]' : ''}>
             {!user ? (
-              <Link
-                to="/login"
-                onClick={scrollToTop}
-                className="block w-full rounded-lg bg-[#0E7C86] hover:bg-[#1FAFB5] text-white font-semibold shadow-sm transition-colors py-2.5 text-sm text-center"
-              >
-                Extranet
-              </Link>
+              isLoginPage ? (
+                <Link
+                  to="/"
+                  onClick={scrollToTop}
+                  className="btn-secondary block w-full py-2.5 text-sm text-center"
+                >
+                  ← Tableau public
+                </Link>
+              ) : (
+                <Link
+                  to="/login"
+                  onClick={scrollToTop}
+                  className="block w-full rounded-lg bg-[#0E7C86] hover:bg-[#1FAFB5] text-white font-semibold shadow-sm transition-colors py-2.5 text-sm text-center"
+                >
+                  Extranet
+                </Link>
+              )
             ) : (
               <button
                 type="button"

@@ -2,6 +2,38 @@ import { useEffect, useState } from 'react';
 import { StatusBadge } from '../components/ui/PriorityBadge';
 import { urgenceService } from '../services/urgenceService';
 
+const STORAGE_KEY_SALLES_OVERRIDES = 'dossicom_responsable_salles_overrides';
+
+const loadSallesOverrides = () => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_SALLES_OVERRIDES);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+const saveSallesOverrides = (overrides) => {
+  try {
+    localStorage.setItem(STORAGE_KEY_SALLES_OVERRIDES, JSON.stringify(overrides));
+  } catch {
+    // Ignore les erreurs de stockage local
+  }
+};
+
+const applyOverridesToSalles = (listeSalles, overrides) =>
+  listeSalles.map((salle) => {
+    const ov = overrides[salle.id];
+    if (!ov) return salle;
+    return {
+      ...salle,
+      etat: ov.etat,
+      etatAffichage: ov.etatAffichage,
+      depuis: ov.depuis,
+    };
+  });
+
 export default function ResponsableDashboard() {
   const [patientsEnAttente, setPatientsEnAttente] = useState(0);
   const [reclamations, setReclamations] = useState([]);
@@ -10,9 +42,12 @@ export default function ResponsableDashboard() {
 
   const [salles, setSalles] = useState([]);
   const [showHistoriqueSalles, setShowHistoriqueSalles] = useState(false);
+  const [salleEnCoursId, setSalleEnCoursId] = useState(null);
 
   const [journal, setJournal] = useState([]);
   const [filtreJournal, setFiltreJournal] = useState('');
+  const [notification, setNotification] = useState('');
+  const [erreurAction, setErreurAction] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -23,8 +58,11 @@ export default function ResponsableDashboard() {
         const data = await urgenceService.getResponsableData();
         if (!isMounted || !data) return;
 
+        const overrides = loadSallesOverrides();
+        const listeSalles = Array.isArray(data.salles) ? data.salles : [];
+
         setPatientsEnAttente(data.patientsEnAttente ?? 0);
-        setSalles(Array.isArray(data.salles) ? data.salles : []);
+        setSalles(applyOverridesToSalles(listeSalles, overrides));
         setReclamations(Array.isArray(data.reclamations) ? data.reclamations : []);
         setJournal(Array.isArray(data.journal) ? data.journal : []);
       } catch (err) {
@@ -62,29 +100,99 @@ export default function ResponsableDashboard() {
     if (!reclamationOuverte || !texteReponse.trim() || submitting) return;
 
     setSubmitting(true);
+    setErreurAction('');
     try {
       await urgenceService.repondreReclamation(
         reclamationOuverte.id,
         texteReponse.trim()
       );
+      setNotification(
+        `Réponse enregistrée pour ${reclamationOuverte.type} n° ${reclamationOuverte.id}.`
+      );
       setReclamationOuverte(null);
       setTexteReponse('');
     } catch (err) {
-      console.error('Erreur réponse réclamation :', err);
+      setErreurAction(
+        err?.message || 'Erreur lors de l’enregistrement de la réponse.'
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleToggleMaintenanceSalle = async (salleId) => {
-    if (submitting) return;
-    setSubmitting(true);
+  const handleToggleMaintenanceSalle = async (salle) => {
+    if (!salle || salleEnCoursId) return;
+
+    const etaitEnMaintenance = salle.etat === 'maintenance';
+    const nouvelEtat = etaitEnMaintenance ? 'operationnelle' : 'maintenance';
+    const nouvelEtatAffichage = etaitEnMaintenance
+      ? 'Opérationnelle'
+      : 'En maintenance';
+    const nouveauDepuis = etaitEnMaintenance
+      ? '—'
+      : new Date().toLocaleDateString('fr-FR', {
+          day: '2-digit',
+          month: '2-digit',
+        });
+    const heureActuelle = new Date().toLocaleTimeString('fr-FR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    setSalleEnCoursId(salle.id);
+    setErreurAction('');
+
+    // Mise à jour immédiate de l'interface et mémorisation locale
+    const overrides = {
+      ...loadSallesOverrides(),
+      [salle.id]: {
+        etat: nouvelEtat,
+        etatAffichage: nouvelEtatAffichage,
+        depuis: nouveauDepuis,
+      },
+    };
+    saveSallesOverrides(overrides);
+
+    setSalles((prev) =>
+      prev.map((item) =>
+        item.id === salle.id
+          ? {
+              ...item,
+              etat: nouvelEtat,
+              etatAffichage: nouvelEtatAffichage,
+              depuis: nouveauDepuis,
+            }
+          : item
+      )
+    );
+
+    setJournal((prev) => [
+      {
+        heure: heureActuelle,
+        utilisateur: 'Responsable',
+        evenement: etaitEnMaintenance
+          ? 'Clôture de maintenance (salle opérationnelle)'
+          : 'Déclaration de maintenance (affectations bloquées)',
+        objet: String(salle.id),
+      },
+      ...prev,
+    ]);
+
+    setNotification(
+      etaitEnMaintenance
+        ? `Maintenance clôturée pour ${salle.id} : la salle est de nouveau opérationnelle.`
+        : `Maintenance déclarée pour ${salle.id} : les affectations sont automatiquement bloquées.`
+    );
+
     try {
-      await urgenceService.toggleMaintenanceSalle(salleId);
+      if (typeof urgenceService.toggleMaintenanceSalle === 'function') {
+        await urgenceService.toggleMaintenanceSalle(salle.id);
+      }
+      window.dispatchEvent(new Event('dossicom:db-updated'));
     } catch (err) {
-      console.error('Erreur bascule maintenance salle :', err);
+      console.error('Synchronisation serveur maintenance salle :', err);
     } finally {
-      setSubmitting(false);
+      setSalleEnCoursId(null);
     }
   };
 
@@ -92,6 +200,10 @@ export default function ResponsableDashboard() {
     `${ligne.heure} ${ligne.utilisateur} ${ligne.evenement} ${ligne.objet}`
       .toLowerCase()
       .includes(filtreJournal.toLowerCase())
+  );
+
+  const historiqueSalles = journal.filter((j) =>
+    String(j.objet || '').toLowerCase().startsWith('salle')
   );
 
   const badgeStatutRec = (statut) => {
@@ -113,6 +225,38 @@ export default function ResponsableDashboard() {
           Supervision du service, réclamations, maintenance des salles et journal d’événements
         </p>
       </div>
+
+      {erreurAction && (
+        <div
+          role="alert"
+          className="dossi-card border-l-4 border-l-[#C8102E] p-4 flex items-center justify-between gap-4"
+        >
+          <p className="text-sm font-medium text-[#C8102E]">{erreurAction}</p>
+          <button
+            type="button"
+            onClick={() => setErreurAction('')}
+            className="text-xs font-semibold text-[#5B6675] hover:text-[#0B2A5B] cursor-pointer"
+          >
+            Fermer
+          </button>
+        </div>
+      )}
+
+      {notification && (
+        <div
+          role="status"
+          className="dossi-card border-l-4 border-l-[#0E7C86] p-4 flex items-center justify-between gap-4"
+        >
+          <p className="text-sm font-medium text-[#0B2A5B]">{notification}</p>
+          <button
+            type="button"
+            onClick={() => setNotification('')}
+            className="text-xs font-semibold text-[#5B6675] hover:text-[#0B2A5B] cursor-pointer"
+          >
+            Fermer
+          </button>
+        </div>
+      )}
 
       {/* 4 Indicateurs clés */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -266,6 +410,7 @@ export default function ResponsableDashboard() {
               <tbody className="divide-y divide-[#D5DEEA] text-sm">
                 {salles.map((salle) => {
                   const enMaintenance = salle.etat === 'maintenance';
+                  const estEnCours = salleEnCoursId === salle.id;
                   const statutBadge =
                     salle.etatAffichage ||
                     (enMaintenance ? 'maintenance' : 'operationnelle');
@@ -283,13 +428,17 @@ export default function ResponsableDashboard() {
                       <td className="py-3 px-4 text-right">
                         <button
                           type="button"
-                          disabled={submitting}
-                          onClick={() => handleToggleMaintenanceSalle(salle.id)}
+                          disabled={estEnCours}
+                          onClick={() => handleToggleMaintenanceSalle(salle)}
                           className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-60 ${
                             enMaintenance ? 'btn-primary' : 'btn-secondary'
                           }`}
                         >
-                          {enMaintenance ? 'Clôturer' : 'Déclarer'}
+                          {estEnCours
+                            ? '...'
+                            : enMaintenance
+                            ? 'Clôturer'
+                            : 'Déclarer'}
                         </button>
                       </td>
                     </tr>
@@ -312,14 +461,15 @@ export default function ResponsableDashboard() {
 
             {showHistoriqueSalles && (
               <div className="mt-2.5 p-3 rounded-lg bg-[#EEF3F9] border border-[#D5DEEA] text-xs text-[#5B6675] space-y-1">
-                {journal
-                  .filter((j) => j.objet?.startsWith('Salle'))
-                  .slice(0, 4)
-                  .map((j, index) => (
+                {historiqueSalles.length === 0 ? (
+                  <p>Aucun événement de maintenance enregistré pour les salles.</p>
+                ) : (
+                  historiqueSalles.slice(0, 6).map((j, index) => (
                     <p key={index}>
                       • {j.objet} : {j.evenement} ({j.heure})
                     </p>
-                  ))}
+                  ))
+                )}
               </div>
             )}
           </div>

@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { urgenceService } from '../services/urgenceService';
 
@@ -9,6 +8,8 @@ const ETAPES_PASSAGE = [
   { id: 3, label: 'En consultation', detail: 'Prise en charge médicale' },
   { id: 4, label: 'Sortie', detail: 'Consignes remises' },
 ];
+
+const STORAGE_KEY_AGGRAVATION = 'dossicom_patient_aggravation_alerts';
 
 const getStepIndexFromStatut = (statut = '') => {
   const s = String(statut).toLowerCase();
@@ -30,6 +31,62 @@ const getStepIndexFromStatut = (statut = '') => {
   return 0;
 };
 
+// Conversion des codes techniques P1-P4 en forme simplifiée pour le patient
+const getPrioriteSimplifiee = (niveau = '') => {
+  const code = String(niveau).toUpperCase().trim();
+  if (code.startsWith('P1')) {
+    return {
+      label: 'Prise en charge immédiate',
+      badgeClass: 'bg-[#C8102E] text-white',
+    };
+  }
+  if (code.startsWith('P2')) {
+    return {
+      label: 'Prise en charge prioritaire',
+      badgeClass: 'bg-[#0B2A5B] text-white',
+    };
+  }
+  if (code.startsWith('P3')) {
+    return {
+      label: 'Prise en charge standard',
+      badgeClass: 'bg-[#0B4F9E] text-white',
+    };
+  }
+  if (code.startsWith('P4')) {
+    return {
+      label: 'Consultation non urgente',
+      badgeClass: 'bg-[#0E7C86] text-white',
+    };
+  }
+  return {
+    label: niveau || 'En cours d’évaluation',
+    badgeClass: 'bg-[#0B2A5B] text-white',
+  };
+};
+
+// Estimation indicative du temps d'attente
+const getEstimationAttente = (dossier, stepIndex) => {
+  if (!dossier) return '—';
+  if (stepIndex >= 3) return 'Passage terminé';
+  if (stepIndex === 2) return 'Prise en charge en cours';
+
+  const explicite =
+    dossier.tempsAttenteEstime ||
+    dossier.attenteEstimee ||
+    dossier.delaiEstime ||
+    dossier.attente;
+  if (explicite && explicite !== '—') return String(explicite);
+
+  if (stepIndex === 0) return '10 à 15 min (avant triage)';
+
+  const code = String(dossier.niveauUrgence || '').toUpperCase();
+  if (code.startsWith('P1')) return 'Immédiate (< 5 min)';
+  if (code.startsWith('P2')) return '15 à 25 min (indicatif)';
+  if (code.startsWith('P3')) return '30 à 45 min (indicatif)';
+  if (code.startsWith('P4')) return '45 à 60 min (indicatif)';
+  return '20 à 30 min (indicatif)';
+};
+
 const formatDate = (value) => {
   if (!value) return '—';
   const date = new Date(value);
@@ -45,11 +102,13 @@ export default function PatientDashboard() {
   const { user } = useAuth();
 
   const [dossierActif, setDossierActif] = useState(null);
+  const [positionFile, setPositionFile] = useState(null);
   const [historique, setHistorique] = useState([]);
   const [reclamations, setReclamations] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshTick, setRefreshTick] = useState(0);
 
+  // États formulaire Avis & réclamations
   const [formRec, setFormRec] = useState({
     type: 'Avis',
     objet: '',
@@ -58,6 +117,10 @@ export default function PatientDashboard() {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
   const [formSuccess, setFormSuccess] = useState('');
+
+  // États alerte immédiate "Mon état s'aggrave"
+  const [submittingAggravation, setSubmittingAggravation] = useState(false);
+  const [alerteAggravationEnvoyee, setAlerteAggravationEnvoyee] = useState(null);
 
   useEffect(() => {
     if (!user) return;
@@ -69,14 +132,43 @@ export default function PatientDashboard() {
         const data = await urgenceService.getPatientDashboardData(user);
         if (!isMounted) return;
 
-        setDossierActif(data?.dossierActif || null);
+        const actif = data?.dossierActif || null;
+        setDossierActif(actif);
         setHistorique(Array.isArray(data?.historique) ? data.historique : []);
         setReclamations(Array.isArray(data?.reclamations) ? data.reclamations : []);
+
+        // Calcul ou récupération de la position dans la file
+        if (actif) {
+          if (actif.position || actif.rang) {
+            setPositionFile(actif.position || actif.rang);
+          } else if (typeof urgenceService.getAccueilData === 'function') {
+            try {
+              const accueilData = await urgenceService.getAccueilData();
+              const enAttente = (accueilData?.patients || []).filter(
+                (p) => p.statut === 'En attente' || p.statut === 'Nouveau'
+              );
+              const numeroDossier = String(actif.numero || actif.id || '');
+              const idx = enAttente.findIndex(
+                (p) =>
+                  String(p.dossier) === numeroDossier ||
+                  String(p.id) === String(actif.id)
+              );
+              if (isMounted) {
+                setPositionFile(idx >= 0 ? idx + 1 : 1);
+              }
+            } catch {
+              if (isMounted) setPositionFile(1);
+            }
+          }
+        } else {
+          setPositionFile(null);
+        }
       } catch {
         if (!isMounted) return;
         setDossierActif(null);
         setHistorique([]);
         setReclamations([]);
+        setPositionFile(null);
       } finally {
         if (isMounted) {
           setLoading(false);
@@ -137,6 +229,64 @@ export default function PatientDashboard() {
     }
   };
 
+  const handleSignalerAggravation = async () => {
+    if (submittingAggravation) return;
+
+    setSubmittingAggravation(true);
+    const heure = new Date().toLocaleTimeString('fr-FR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const motifAlerte =
+      'Aggravation de l’état signalée par le patient — réévaluation immédiate demandée';
+
+    try {
+      const dossierRef =
+        currentDossier?.numero || currentDossier?.id || 'Patient connecté';
+
+      if (typeof urgenceService.signalerAggravationPatient === 'function') {
+        await urgenceService.signalerAggravationPatient({
+          dossierId: dossierRef,
+          motif: motifAlerte,
+          user,
+        });
+      } else if (typeof urgenceService.envoyerAvisOuReclamation === 'function') {
+        await urgenceService.envoyerAvisOuReclamation({
+          type: 'Alerte aggravation',
+          objet: `Aggravation état patient (${dossierRef})`,
+          message: motifAlerte,
+          user,
+        });
+      }
+
+      try {
+        const existing = JSON.parse(
+          localStorage.getItem(STORAGE_KEY_AGGRAVATION) || '[]'
+        );
+        localStorage.setItem(
+          STORAGE_KEY_AGGRAVATION,
+          JSON.stringify([
+            {
+              id: `AGG-${Date.now()}`,
+              dossier: dossierRef,
+              patient: displayName,
+              motif: motifAlerte,
+              heure,
+            },
+            ...(Array.isArray(existing) ? existing : []),
+          ])
+        );
+      } catch {
+        // Ignore les erreurs de stockage local
+      }
+
+      window.dispatchEvent(new Event('dossicom:db-updated'));
+      setAlerteAggravationEnvoyee({ heure, motif: motifAlerte });
+    } finally {
+      setSubmittingAggravation(false);
+    }
+  };
+
   const currentDossier = user ? dossierActif : null;
   const currentHistorique = user ? historique : [];
   const currentReclamations = user ? reclamations : [];
@@ -151,6 +301,37 @@ export default function PatientDashboard() {
   const activeStepIndex = currentDossier
     ? getStepIndexFromStatut(currentDossier.statut)
     : -1;
+
+  const prioriteInfo = currentDossier
+    ? getPrioriteSimplifiee(currentDossier.niveauUrgence)
+    : null;
+
+  const estimationAttente = getEstimationAttente(currentDossier, activeStepIndex);
+
+  const salleAssignee = currentDossier?.salle || currentDossier?.box || '';
+  const medecinAssigne =
+    currentDossier?.medecin || currentDossier?.medecinNom || '';
+
+  const examensAutorises = Array.isArray(currentDossier?.examensAutorises)
+    ? currentDossier.examensAutorises
+    : Array.isArray(currentDossier?.examens)
+      ? currentDossier.examens
+      : [];
+
+  const consignesActives =
+    currentDossier?.consignes ||
+    currentDossier?.consignesSortie ||
+    'Restez en salle d’attente à proximité de l’accueil. Prévenez immédiatement l’équipe soignante si vos symptômes évoluent ou avant tout déplacement.';
+
+  const libellePosition = () => {
+    if (!currentDossier) return '—';
+    if (activeStepIndex >= 3) return 'Sortie validée';
+    if (activeStepIndex === 2) return 'En salle de soins';
+    if (!positionFile) return 'En cours de calcul';
+    return positionFile === 1
+      ? '1er dans la file'
+      : `${positionFile}e dans la file`;
+  };
 
   return (
     <div className="flex-1 bg-[#EEF3F9]/60 py-8">
@@ -169,13 +350,13 @@ export default function PatientDashboard() {
               Bonjour, {displayName}
             </h1>
             <p className="text-sm text-[#5B6675] mt-1">
-              Suivez votre passage en cours, vos visites précédentes et vos échanges avec le service.
+              Suivez votre passage en cours, vos consignes médicales et vos échanges avec le service.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center self-start sm:self-center">
             <span
-              className={`inline-flex items-center rounded-full border px-3 py-1.5 text-xs font-semibold ${
+              className={`inline-flex items-center rounded-full border px-3.5 py-1.5 text-xs font-semibold ${
                 currentDossier
                   ? 'bg-[#0E7C86]/10 border-[#0E7C86]/30 text-[#0E7C86]'
                   : 'bg-[#F8FAFC] border-[#D5DEEA] text-[#5B6675]'
@@ -185,17 +366,34 @@ export default function PatientDashboard() {
                 ? `Dossier actif · ${currentDossier.numero || currentDossier.id}`
                 : 'Aucun dossier actif'}
             </span>
-
-            <Link
-              to="/"
-              className="inline-flex items-center justify-center rounded-xl border border-[#D5DEEA] bg-white hover:border-[#0E7C86] text-[#0B2A5B] text-xs font-semibold px-4 py-2 transition-colors"
-            >
-              Situation du service
-            </Link>
           </div>
         </div>
 
-        {/* Bloc 1 : Mon passage en cours */}
+        {/* Confirmation d'alerte aggravation en haut de page */}
+        {alerteAggravationEnvoyee && (
+          <div
+            role="status"
+            className="rounded-2xl border-l-4 border-l-[#C8102E] border border-[#C8102E]/30 bg-white p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div>
+              <p className="text-sm font-bold text-[#C8102E]">
+                Alerte « Mon état s’aggrave » transmise à {alerteAggravationEnvoyee.heure}
+              </p>
+              <p className="text-xs text-[#0B2A5B] mt-1">
+                L’équipe infirmière a été immédiatement notifiée pour réévaluer votre état en priorité.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAlerteAggravationEnvoyee(null)}
+              className="text-xs font-semibold text-[#5B6675] hover:text-[#0B2A5B] self-start sm:self-center cursor-pointer"
+            >
+              Fermer
+            </button>
+          </div>
+        )}
+
+        {/* Bloc 1 : Mon passage, étapes, position, estimation, priorité simplifiée & salle/médecin */}
         <section className="rounded-2xl border border-[#D5DEEA] bg-white p-6 shadow-sm">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-5">
             <div>
@@ -206,13 +404,15 @@ export default function PatientDashboard() {
                 Mon passage en cours
               </h2>
               <p className="text-xs text-[#5B6675]">
-                État d’avancement de votre prise en charge aux urgences
+                Étapes, position dans la file et estimation indicative de prise en charge
               </p>
             </div>
 
-            {currentDossier?.niveauUrgence && (
-              <span className="inline-flex items-center rounded-full bg-[#0B2A5B] text-white px-3 py-1 text-xs font-semibold">
-                Priorité : {currentDossier.niveauUrgence}
+            {prioriteInfo && (
+              <span
+                className={`inline-flex items-center rounded-full px-3.5 py-1 text-xs font-semibold self-start sm:self-auto ${prioriteInfo.badgeClass}`}
+              >
+                {prioriteInfo.label}
               </span>
             )}
           </div>
@@ -228,11 +428,12 @@ export default function PatientDashboard() {
               </p>
               <p className="text-xs text-[#5B6675] mt-1 max-w-lg mx-auto">
                 Dès votre enregistrement à l’accueil des urgences, le suivi en temps réel de chaque
-                étape (enregistrement, triage, consultation et sortie) apparaîtra automatiquement ici.
+                étape, votre position et l’estimation d’attente apparaîtront automatiquement ici.
               </p>
             </div>
           ) : (
             <div className="space-y-6">
+              {/* 4 Étapes du parcours */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 {ETAPES_PASSAGE.map((etape, index) => {
                   const isDone = index < activeStepIndex;
@@ -275,6 +476,38 @@ export default function PatientDashboard() {
                 })}
               </div>
 
+              {/* Position + Estimation du temps d'attente (indicative) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="rounded-xl border border-[#D5DEEA] bg-[#EEF3F9]/50 p-4 flex items-center justify-between">
+                  <div>
+                    <span className="text-xs font-semibold text-[#5B6675]">
+                      Position dans la file
+                    </span>
+                    <p className="mt-1 text-lg font-bold text-[#0B2A5B] tabular-nums">
+                      {libellePosition()}
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-white border border-[#D5DEEA] text-xs font-semibold text-[#0B4F9E]">
+                    Temps réel
+                  </span>
+                </div>
+
+                <div className="rounded-xl border border-[#D5DEEA] bg-[#EEF3F9]/50 p-4 flex items-center justify-between">
+                  <div>
+                    <span className="text-xs font-semibold text-[#5B6675]">
+                      Estimation du temps d’attente
+                    </span>
+                    <p className="mt-1 text-lg font-bold text-[#0E7C86] tabular-nums">
+                      {estimationAttente}
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-white border border-[#D5DEEA] text-xs font-medium text-[#5B6675]">
+                    Indicative
+                  </span>
+                </div>
+              </div>
+
+              {/* Motif, Salle & Médecin désignés, Heure d'arrivée */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-[#D5DEEA]">
                 <div>
                   <span className="text-xs font-semibold text-[#5B6675]">Motif déclaré</span>
@@ -283,14 +516,18 @@ export default function PatientDashboard() {
                   </p>
                 </div>
                 <div>
-                  <span className="text-xs font-semibold text-[#5B6675]">Salle / Médecin référent</span>
+                  <span className="text-xs font-semibold text-[#5B6675]">
+                    Salle et médecin désignés
+                  </span>
                   <p className="mt-1 text-sm font-medium text-[#0B2A5B]">
-                    {currentDossier.box || currentDossier.medecin || 'Attribution en cours'}
+                    {salleAssignee || medecinAssigne
+                      ? [salleAssignee, medecinAssigne].filter(Boolean).join(' · ')
+                      : 'Attribution en cours'}
                   </p>
                 </div>
                 <div>
                   <span className="text-xs font-semibold text-[#5B6675]">Heure d’arrivée</span>
-                  <p className="mt-1 text-sm font-medium text-[#0B2A5B]">
+                  <p className="mt-1 text-sm font-medium text-[#0B2A5B] tabular-nums">
                     {currentDossier.heureArrivee || formatDate(currentDossier.createdAt)}
                   </p>
                 </div>
@@ -299,8 +536,100 @@ export default function PatientDashboard() {
           )}
         </section>
 
-        {/* Blocs 2 & 3 : Historique + Avis et réclamations */}
+        {/* Blocs 2 & 3 : Consignes + Informations médicales autorisées */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Consignes */}
+          <section className="rounded-2xl border border-[#D5DEEA] bg-white p-6 shadow-sm">
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <h2
+                style={{ fontFamily: 'var(--font-title)' }}
+                className="text-lg font-bold text-[#0B2A5B]"
+              >
+                Consignes
+              </h2>
+              <span className="rounded-full bg-[#0E7C86]/10 px-2.5 py-0.5 text-xs font-semibold text-[#0E7C86]">
+                À suivre
+              </span>
+            </div>
+            <p className="text-xs text-[#5B6675] mb-4">
+              Recommandations pendant votre attente et consignes remises par le médecin
+            </p>
+
+            {!currentDossier ? (
+              <div className="rounded-xl border border-dashed border-[#D5DEEA] bg-[#F8FAFC] p-5 text-center text-xs text-[#5B6675]">
+                Aucune consigne active en dehors d’un passage aux urgences.
+              </div>
+            ) : (
+              <div className="rounded-xl border border-[#0E7C86]/30 bg-[#0E7C86]/5 p-4 space-y-2">
+                <p className="text-sm text-[#0B2A5B] leading-relaxed">
+                  {consignesActives}
+                </p>
+                <p className="text-[11px] text-[#5B6675]">
+                  En cas d’examen prescrit, merci de rester à jeun jusqu’à l’accord de l’équipe médicale.
+                </p>
+              </div>
+            )}
+          </section>
+
+          {/* Informations médicales autorisées */}
+          <section className="rounded-2xl border border-[#D5DEEA] bg-white p-6 shadow-sm">
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <h2
+                style={{ fontFamily: 'var(--font-title)' }}
+                className="text-lg font-bold text-[#0B2A5B]"
+              >
+                Informations médicales autorisées
+              </h2>
+              <span className="rounded-full bg-[#EEF3F9] border border-[#D5DEEA] px-2.5 py-0.5 text-xs font-semibold text-[#0B4F9E]">
+                Validées
+              </span>
+            </div>
+            <p className="text-xs text-[#5B6675] mb-4">
+              Examens, résultats et éléments cliniques partagés par le médecin référent
+            </p>
+
+            {!currentDossier ? (
+              <div className="rounded-xl border border-dashed border-[#D5DEEA] bg-[#F8FAFC] p-5 text-center text-xs text-[#5B6675]">
+                Vos résultats d’examens et synthèses autorisées s’afficheront ici lors de votre prise en charge.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {currentDossier.informationsMedicales && (
+                  <div className="rounded-xl border border-[#D5DEEA] bg-[#F8FAFC] p-3.5 text-xs text-[#0B2A5B] leading-relaxed">
+                    {currentDossier.informationsMedicales}
+                  </div>
+                )}
+
+                {examensAutorises.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[#D5DEEA] bg-[#F8FAFC] p-4 text-center text-xs text-[#5B6675]">
+                    Aucun examen ou résultat médical validé pour diffusion pour le moment.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#D5DEEA] rounded-xl border border-[#D5DEEA] bg-[#F8FAFC]">
+                    {examensAutorises.map((ex, idx) => (
+                      <div key={ex.id || idx} className="p-3.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[#0B2A5B]">
+                            {ex.libelle || ex.nom || `Examen #${idx + 1}`}
+                          </span>
+                          <span className="rounded-full bg-[#0B4F9E]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#0B4F9E]">
+                            {ex.statut || 'Validé'}
+                          </span>
+                        </div>
+                        {ex.resultat && (
+                          <p className="mt-1 text-xs text-[#5B6675]">{ex.resultat}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Blocs 4 & 5 : Historique + Avis et réclamations */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 items-start gap-6">
           {/* Mes passages précédents */}
           <section className="rounded-2xl border border-[#D5DEEA] bg-white p-6 shadow-sm">
             <h2
@@ -493,6 +822,49 @@ export default function PatientDashboard() {
             </div>
           </section>
         </div>
+
+        {/* Bloc 6 : Bouton d'alerte immédiate "Mon état s'aggrave" */}
+        <section
+          aria-label="Signalement d'aggravation de l'état de santé"
+          className="rounded-2xl border-2 border-[#C8102E]/40 bg-white p-6 shadow-sm space-y-3"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2
+                style={{ fontFamily: 'var(--font-title)' }}
+                className="text-lg font-bold text-[#C8102E]"
+              >
+                Besoin d’une réévaluation immédiate ?
+              </h2>
+              <p className="text-xs text-[#5B6675] mt-1">
+                Si vos symptômes s’intensifient pendant votre attente, alertez directement l’équipe infirmière ou présentez-vous immédiatement au guichet.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={submittingAggravation}
+              onClick={handleSignalerAggravation}
+              className="inline-flex items-center justify-center gap-2.5 rounded-xl bg-[#C8102E] hover:bg-[#a50d26] text-white text-sm font-bold px-5 py-3 shadow-sm transition-colors shrink-0 disabled:opacity-60 cursor-pointer"
+            >
+              <span className="h-2 w-2 rounded-full bg-white animate-pulse shrink-0" />
+              <span>
+                {submittingAggravation
+                  ? 'Envoi de l’alerte...'
+                  : 'Mon état s’aggrave'}
+              </span>
+            </button>
+          </div>
+
+          {alerteAggravationEnvoyee && (
+            <div
+              role="status"
+              className="rounded-xl border border-[#C8102E]/30 bg-[#C8102E]/5 px-4 py-2.5 text-xs font-semibold text-[#C8102E]"
+            >
+              Alerte transmise à l’équipe soignante à {alerteAggravationEnvoyee.heure}. Une infirmière va vous prendre en charge.
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );

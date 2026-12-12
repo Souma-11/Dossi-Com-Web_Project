@@ -25,6 +25,7 @@ const InfirmierDashboard = lazy(() => import('./pages/InfirmierDashboard'));
 const MedecinDashboard = lazy(() => import('./pages/MedecinDashboard'));
 const ResponsableDashboard = lazy(() => import('./pages/ResponsableDashboard'));
 const PatientDashboard = lazy(() => import('./pages/PatientDashboard'));
+const FileAttentePage = lazy(() => import('./pages/FileAttentePage'));
 
 const ESPACE_PREFIXES = [
   '/accueil',
@@ -85,7 +86,7 @@ function AppLayout() {
                 <ProtectedRoute
                   allowedRoles={['accueil', 'infirmier', 'medecin', 'responsable']}
                 >
-                  <PublicDashboard stats={publicStats} />
+                  <FileAttentePage />
                 </ProtectedRoute>
               }
             />
