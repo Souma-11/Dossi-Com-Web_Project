@@ -11,7 +11,7 @@ Application web complète de gestion et de suivi du parcours patient aux urgence
 
 **Dossi'Com** est une solution numérique conçue pour fluidifier la prise en charge des patients aux urgences hospitalières, depuis l'admission administrative jusqu'à la sortie ou l'hospitalisation.
 
-Le système intègre un contrôle d'accès basé sur les rôles (**RBAC — Role-Based Access Control**) et sécurise les échanges de données médicales sensibles grâce à une authentification *stateless* par **JSON Web Token (JWT)** et au hachage des mots de passe avec **bcrypt**. La Phase 4 ajoute la synchronisation temps réel **Socket.io** entre les postes et les fenêtres d'action métier (accueil, triage P1–P4, alertes critiques d'aggravation, consultation médicale, supervision), tandis que la Phase 5 garantit la conformité d'accessibilité **WCAG AA**, l'ergonomie mobile (**375 px**) et l'optimisation des performances (*Code Splitting* `React.lazy`).
+Le système intègre un contrôle d'accès basé sur les rôles (**RBAC — Role-Based Access Control**) et sécurise les échanges de données médicales sensibles grâce à une authentification *stateless* par **JSON Web Token (JWT)** et au hachage des mots de passe avec **bcrypt**. La Phase 4 ajoute la synchronisation temps réel **Socket.io** entre les postes et les parcours métiers (accueil, triage P1–P4, file d'attente dédiée avec respect du secret médical, alertes critiques d'aggravation sans confirmation intermédiaire, consultation médicale, supervision et espace patient complet), tandis que la Phase 5 garantit la conformité d'accessibilité **WCAG AA**, l'ergonomie mobile (**375 px**) et l'optimisation des performances (*Code Splitting* `React.lazy`).
 
 ---
 
@@ -62,6 +62,20 @@ Après `npm run seed`, tous les comptes ont le même mot de passe : **`Dossicom2
 
 ---
 
+## 🖥️ Fonctionnalités et parcours UI/UX clés
+
+* **Tableau de bord public (`PublicDashboard.jsx` — `/`)** : indicateurs agrégés et anonymisés du service, masquage conditionnel de la section « Accès aux espaces » et des boutons d'accès à l'Extranet / « Ouvrir mon Espace… » pour les utilisateurs déjà connectés.
+* **Navigation adaptative (`Navbar.jsx`)** : ancres « Le service » et « Accès aux espaces » affichées uniquement sur `/`, en-tête épuré sans liens centraux sur les écrans d'authentification (`/login` avec retour discret `← Tableau public` et `/register`), menu adapté par rôle et badges d'alertes en direct pour les profils infirmier et responsable.
+* **File d'attente dédiée (`FileAttentePage.jsx` — `/file-attente`)** : page protégée pour le personnel (`accueil`, `infirmier`, `medecin`, `responsable`) avec compteurs KPI, recherche par dossier/nom/prénom, filtres par statut (`Tous`, `Nouveau`, `En attente`, `En consultation`), état des salles/box lorsque disponible et **protection du secret médical** pour le profil Accueil (vue administrative sans priorité P1–P4).
+* **Espace Patient (`PatientDashboard.jsx` — `/patient`)** :
+  * Parcours en 4 étapes (*Enregistré*, *Trié*, *En consultation*, *Sortie*) avec position temps réel dans la file et estimation indicative du temps d'attente.
+  * Priorité affichée sous **forme simplifiée** (libellés compréhensibles au lieu des codes techniques P1–P4).
+  * Salle et médecin désignés, encadré **Consignes**, section **Informations médicales autorisées** (examens et résultats validés), historique **Mes passages précédents** et formulaire **Avis et réclamations** avec réponses du service.
+  * Bouton d'alerte immédiate **« Mon état s'aggrave »** exécuté en un clic (sans formulaire de confirmation intermédiaire), avec notification instantanée de prise en compte et repli de persistance locale.
+* **Espace Responsable (`ResponsableDashboard.jsx` — `/responsable`)** : actions de maintenance des salles (**Déclarer** / **Clôturer**) avec bascule immédiate de l'état (*Opérationnelle* ↔ *En maintenance*), mise à jour du compteur *Salles hors service*, persistance locale de repli (`localStorage`), bandeaux de statut/erreur et traçabilité dans le **Journal d'événements** en lecture seule et l'historique par salle.
+
+---
+
 ## 🔌 Endpoints API principaux
 
 | Méthode | Route | Accès | Description |
@@ -93,10 +107,10 @@ Dossi’Com/
 │   ├── src/
 │   │   ├── assets/             # Logo officiel Dossi'Com
 │   │   ├── components/
-│   │   │   ├── common/         # Navbar (menu burger mobile), Footer, ProtectedRoute, Toast, Modal
+│   │   │   ├── common/         # Navbar (menu burger mobile, adaptative par rôle & auth), Footer, ProtectedRoute, AnimatedBackground, Toast, Modal
 │   │   │   ├── patients/       # TriageModal, ConsultationModal   (Phase 4)
 │   │   │   ├── lits/           # LitModal (états des box)          (Phase 4)
-│   │   │   └── ui/             # PriorityBadge (charte P1–P4)
+│   │   │   └── ui/             # PriorityBadge (charte P1–P4), StatusBadge
 │   │   ├── context/
 │   │   │   ├── AuthContext.jsx     # Session JWT + persistance F5  (Phase 3)
 │   │   │   └── SocketContext.jsx   # Temps réel Socket.io          (Phase 4)
@@ -105,13 +119,18 @@ Dossi’Com/
 │   │   ├── hooks/
 │   │   │   ├── useApi.js           # Chargement API + temps réel + polling 15 s
 │   │   │   └── useDossiComSync.js  # Synchronisation globale temps réel (stats publiques & alertes)
-│   │   ├── pages/              # 7 espaces + RegisterPage (chargés dynamiquement via React.lazy)
+│   │   ├── pages/
+│   │   │   ├── PublicDashboard.jsx, LoginPage.jsx, RegisterPage.jsx       # Chargement immédiat
+│   │   │   ├── AccueilDashboard.jsx, InfirmierDashboard.jsx,              # Chargement React.lazy
+│   │   │   │   MedecinDashboard.jsx, ResponsableDashboard.jsx,
+│   │   │   │   PatientDashboard.jsx
+│   │   │   └── FileAttentePage.jsx                                        # Route /file-attente (React.lazy)
 │   │   ├── services/
 │   │   │   ├── api.js              # Requêtes HTTP + jeton JWT automatique
 │   │   │   ├── authService.js      # Gestion des sessions et rôles utilisateurs
-│   │   │   └── urgenceService.js   # Requêtes métier urgences (stats publiques, file clinique)
+│   │   │   └── urgenceService.js   # Requêtes métier urgences (stats, file, maintenance, avis, alertes)
 │   │   ├── utils/              # triage.js (suggestion P1–P4), format.js
-│   │   └── App.jsx             # Routage RBAC + React.lazy / Suspense
+│   │   └── App.jsx             # Routage RBAC (incl. /file-attente) + AnimatedBackground + React.lazy / Suspense
 │   ├── package.json
 │   ├── .env.example            # VITE_API_URL / VITE_SOCKET_URL
 │   └── vite.config.js          # Proxy Vite API + WebSocket
@@ -139,8 +158,8 @@ Dossi’Com/
 
 ## ✅ Qualité et performance (Objectif 4)
 
-* **Code splitting :** les 5 espaces métiers sont chargés à la demande (`React.lazy` + `Suspense`), en chunks de 9 à 16 ko.
-* **Build Vite :** bundle principal de 359 ko (110 ko compressé).
+* **Code splitting :** les 5 espaces métiers et la page de file d'attente dédiée (`/file-attente`) sont chargés à la demande (`React.lazy` + `Suspense`), en chunks de 9 à 16 ko *(mesures à actualiser après rebuild si nécessaire)*.
+* **Build Vite :** bundle principal de 359 ko (110 ko compressé) *(mesure de référence avant l'ajout de `FileAttentePage.jsx`)*.
 * **ESLint :** `npm run lint` sans erreur ni avertissement.
 * **Responsive :** menu burger sur mobile et tablette, mise en page adaptée jusqu'à 375 px.
-* **Accessibilité :** attributs ARIA, rôles `alert` / `status` / `dialog`, priorités P1–P4 toujours accompagnées d'un libellé.
+* **Accessibilité :** attributs ARIA, rôles `alert` / `status` / `dialog`, priorités P1–P4 toujours accompagnées d'un libellé (et simplifiées côté patient).
