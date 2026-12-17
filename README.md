@@ -3,7 +3,7 @@
 Application web complète de gestion et de suivi du parcours patient aux urgences hospitalières.  
 **Projet Web INDP2 — SUP'COM — Groupe 6** (*Wassim Ben Ameur · Wassim Triki*)
 
-**État du projet :** Phase 2 (Métier) ✅ · Phase 3 (Auth JWT + RBAC) ✅ · Phase 4 (Frontend ↔ Backend + Temps réel) ✅ · Phase 5 (UI, Accessibilité WCAG AA, Responsive & Performance) ✅
+**État du projet :** Phase 2 (Métier) ✅ · Phase 3 (Auth JWT + RBAC) ✅ · Phase 4 (Frontend ↔ Backend + Temps réel) ✅ · Phase 5 (UI, Accessibilité WCAG AA, Responsive & Performance) ✅ · Validation locale & accès distant multi-postes ✅
 
 ---
 
@@ -20,18 +20,29 @@ Le système intègre un contrôle d'accès basé sur les rôles (**RBAC — Role
 ### Prérequis
 * **Node.js** ≥ 18
 * **PostgreSQL** installé et démarré (port `5432` par défaut)
+* *(Optionnel — accès distant)* **cloudflared** pour exposer temporairement le serveur via un Cloudflare Quick Tunnel
 
 ### 1. Backend (`server/`)
 ```bash
 cd server
 npm install
-cp .env.example .env     # puis adapter DB_USER / DB_PASSWORD / JWT_SECRET
+cp .env.example .env     # puis adapter DB_USER / DB_PASSWORD / JWT_SECRET / SEED_PASSWORD
 node setupDb.js          # crée la base « dossicom », les tables et les box
 npm run seed             # crée les comptes de démonstration et un patient test
-npm run dev              # démarre l'API sur http://localhost:5000
+npm run dev              # mode développement : démarre l'API sur http://localhost:5000
 ```
 
-### 2. Frontend (`client/`)
+> **Configuration de `server/.env` :**
+> * `DB_PASSWORD` : si votre mot de passe PostgreSQL contient `#` ou des espaces, entourez la valeur de guillemets (`DB_PASSWORD="..."`).
+> * `JWT_SECRET` : générez une clé aléatoire hexadécimale de 96 caractères avec :
+>   ```bash
+>   node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+>   ```
+> * `SEED_PASSWORD` : mot de passe appliqué aux comptes créés ou réinitialisés par `npm run seed`.
+> * `SEED_RESET_PASSWORDS=true` : à activer **uniquement** pour forcer la mise à jour des mots de passe des comptes existants lors d'un `npm run seed`, puis à supprimer immédiatement de `server/.env`.
+> * **Ne jamais commiter `server/.env` ni `client/.env` sur Git.**
+
+### 2. Frontend (`client/`) — Mode développement
 Dans un second terminal :
 ```bash
 cd client
@@ -40,8 +51,44 @@ cp .env.example .env     # les valeurs par défaut conviennent en local
 npm run dev              # ouvre l'application sur http://localhost:5173
 ```
 
+### 3. Mode démonstration (build statique React servi par Express)
+Pour servir l'API, Socket.io et l'interface compilée (`client/dist`) depuis un seul serveur sur le port **`5000`** :
+
+1. **Compiler le frontend (`client/`)** *(à refaire après chaque modification dans `client/`)* :
+   ```bash
+   cd client
+   npm run build
+   ```
+2. **Démarrer le serveur Express (`server/`)** :
+   ```bash
+   cd ..\server
+   npm start              # exécute node src/app.js
+   ```
+3. **Vérifier localement** :
+   * Santé de l'API : `http://localhost:5000/api/health` (`"status": "OK"`)
+   * Application : `http://localhost:5000`
+
+### 4. Accès distant temporaire multi-postes / mobile (Cloudflare Quick Tunnel)
+Laissez le terminal `npm start` ouvert, puis dans un **2ᵉ terminal** :
+
+1. **Installer `cloudflared` (Windows)** *(si non installé)* :
+   ```powershell
+   winget install -e --id Cloudflare.cloudflared
+   ```
+   *(Rechargez `PATH` ou ouvrez un nouveau terminal après l'installation pour que la commande `cloudflared` soit reconnue.)*
+2. **Ouvrir le tunnel vers le port `5000`** :
+   ```powershell
+   cloudflared tunnel --url [http://127.0.0.1:5000](http://127.0.0.1:5000)
+   ```
+   *(Option sécurité à partir de `cloudflared 2026.9.2` : ajoutez `--allowed-mail "adresse@exemple.tn"` — plusieurs adresses séparées par des virgules ou un domaine `'*@domaine.tn'` — pour exiger un code PIN envoyé par email sur les sessions navigateur interactives.)*
+3. **Tester sur un second appareil** (téléphone 4G/5G ou autre PC) :
+   Ouvrez l'URL temporaire `https://xxxxx.trycloudflare.com/api/health`, puis `https://xxxxx.trycloudflare.com`.
+4. **Arrêter le partage** : appuyez sur `Ctrl + C` dans les deux terminaux à la fin de la démonstration.
+
+> **Bon à savoir (Quick Tunnels) :** URL différente à chaque redémarrage, aucune garantie de disponibilité, jusqu'à **200 requêtes simultanées** (erreur `429` au-delà), pas de support *Server-Sent Events* (SSE), mais les connexions **WebSocket** (utilisées par Socket.io) sont prises en charge. Si une erreur `DNS_PROBE_FINISHED_NXDOMAIN` apparaît juste après la création du lien, patientez quelques minutes puis videz le cache DNS (`ipconfig /flushdns` et `chrome://net-internals/#dns` → *Clear host cache*).
+
 ### Comptes de démonstration
-Après `npm run seed`, tous les comptes ont le même mot de passe : **`Dossicom2026!`**
+Après `npm run seed`, les 5 comptes de test utilisent le mot de passe défini dans la variable **`SEED_PASSWORD`** de `server/.env`.
 
 | Rôle | Email |
 | :--- | :--- |
@@ -51,14 +98,16 @@ Après `npm run seed`, tous les comptes ont le même mot de passe : **`Dossicom2
 | **Responsable** | `responsable@dossicom.tn` |
 | **Patient** | `patient@dossicom.tn` |
 
-### Commandes utiles (`client`)
+### Commandes utiles
 
-| Commande | Rôle |
-| :--- | :--- |
-| `npm run dev` | Serveur de développement Vite |
-| `npm run build` | Build de production (dossier `dist/`) |
-| `npm run preview` | Prévisualiser le build (utile pour Lighthouse) |
-| `npm run lint` | Vérification ESLint |
+| Dossier | Commande | Rôle |
+| :--- | :--- | :--- |
+| `client/` | `npm run dev` | Serveur de développement Vite |
+| `client/` | `npm run build` | Build de production (dossier `dist/`) |
+| `client/` | `npm run preview` | Prévisualiser le build (utile pour Lighthouse) |
+| `client/` | `npm run lint` | Vérification ESLint |
+| `server/` | `npm run seed` | Initialiser / vérifier les données de démonstration dans PostgreSQL |
+| `server/` | `npm start` | Démarrer Express (`node src/app.js`) avec le build statique `client/dist` |
 
 ---
 
@@ -100,7 +149,7 @@ Après `npm run seed`, tous les comptes ont le même mot de passe : **`Dossicom2
 
 ```text
 Dossi’Com/
-├── client/                     # Frontend (React 19, Vite, Tailwind CSS)
+├── client/                     # Frontend (React 19, Vite 8, Tailwind CSS)
 │   ├── public/
 │   │   ├── images/             # Visuels des espaces métiers (accueil, infirmier, médecin, responsable, patient)
 │   │   └── ...                 # Favicon et icône institutionnelle
@@ -147,8 +196,8 @@ Dossi’Com/
 │   │   ├── models/             # User, Patient, DossierUrgence, Lit (requêtes SQL)
 │   │   ├── routes/             # /auth, /patients, /lits, /stats
 │   │   ├── socket/socket.js    # Socket.io + émission d'événements (Phase 4)
-│   │   └── app.js              # Express + Helmet + CORS + serveur HTTP partagé
-│   ├── .env.example            # Variables d'environnement PostgreSQL & JWT
+│   │   └── app.js              # Express + Helmet + CORS + serveur HTTP partagé + statique client/dist
+│   ├── .env.example            # Variables d'environnement PostgreSQL, JWT & seed
 │   └── package.json
 │
 └── README.md                   # Documentation du projet
@@ -156,10 +205,23 @@ Dossi’Com/
 
 ---
 
-## ✅ Qualité et performance (Objectif 4)
+## ✅ Qualité, performance et maintenance
 
-* **Code splitting :** les 5 espaces métiers et la page de file d'attente dédiée (`/file-attente`) sont chargés à la demande (`React.lazy` + `Suspense`), en chunks de 9 à 16 ko *(mesures à actualiser après rebuild si nécessaire)*.
-* **Build Vite :** bundle principal de 359 ko (110 ko compressé) *(mesure de référence avant l'ajout de `FileAttentePage.jsx`)*.
-* **ESLint :** `npm run lint` sans erreur ni avertissement.
-* **Responsive :** menu burger sur mobile et tablette, mise en page adaptée jusqu'à 375 px.
-* **Accessibilité :** attributs ARIA, rôles `alert` / `status` / `dialog`, priorités P1–P4 toujours accompagnées d'un libellé (et simplifiées côté patient).
+* **Build de production (`vite v8.3.8`)** : `74` modules transformés en **`2,11 s`**.
+  * Bundle principal (`index-*.js`) : **`374,25 kB`** (`114,35 kB` gzip)
+  * Feuille de style (`index-*.css`) : **`41,46 kB`** (`8,36 kB` gzip)
+  * Page d'entrée (`index.html`) : **`0,84 kB`** (`0,43 kB` gzip)
+* **Code splitting (`React.lazy` + `Suspense`)** :
+  * `PriorityBadge` : `1,90 kB` (`0,83 kB` gzip)
+  * `FileAttentePage` (`/file-attente`) : `10,78 kB` (`3,26 kB` gzip)
+  * `ResponsableDashboard` : `11,87 kB` (`3,29 kB` gzip)
+  * `AccueilDashboard` : `15,89 kB` (`3,78 kB` gzip)
+  * `MedecinDashboard` : `19,00 kB` (`4,93 kB` gzip)
+  * `InfirmierDashboard` : `19,49 kB` (`5,19 kB` gzip)
+  * `PatientDashboard` : `22,65 kB` (`5,72 kB` gzip)
+* **ESLint** : `npm run lint` sans erreur ni avertissement.
+* **Responsive** : menu burger sur mobile et tablette, mise en page adaptée jusqu'à 375 px.
+* **Accessibilité** : attributs ARIA, rôles `alert` / `status` / `dialog`, priorités P1–P4 toujours accompagnées d'un libellé (et simplifiées côté patient).
+* **Points de maintenance non bloquants** :
+  * Remplacer l'import par défaut de `express-rate-limit` dans `server/src/app.js` par l'import nommé (`const { rateLimit } = require('express-rate-limit');`) pour supprimer l'avertissement `WRN_ERL_DEPRECATED_DEFAULT_EXPORT` (déprécié depuis `express-rate-limit` `8.7.6`).
+  * Vérifier avec `cd client && npm audit --omit=dev` si les 6 vulnérabilités signalées lors de `npm install` (`3 moderate, 2 high, 1 critical`) concernent la production ou uniquement les outils de développement.
