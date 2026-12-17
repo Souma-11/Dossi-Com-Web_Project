@@ -97,31 +97,40 @@ function reclamationMatchesUser(rec, user) {
 }
 
 export const urgenceService = {
+  // Appelle désormais l'endpoint public réel (à confirmer avec statsController côté serveur)
   async getPublicStats() {
-    const token = localStorage.getItem('token');
-    if (token) {
-      try {
-        const res = await apiRequest('/patients');
-        const actifs = (res.patients || []).filter((p) => p.statut !== 'sorti');
-        const enAttente = actifs.filter((p) => p.statut !== 'en_consultation').length;
-        const saturation = Math.min(100, Math.round((actifs.length / 8) * 100));
-        return {
-          saturation,
-          medecinsPresents: 4,
-          patientsAttente: enAttente,
-          attenteMoyenne: enAttente > 0 ? Math.max(12, enAttente * 10) : 10,
-        };
-      } catch {
-        // Fallback si session expirée
-      }
-    }
+    const res = await apiRequest('/stats/public');
+    const stats = res?.stats || res?.data || res || {};
 
     return {
-      saturation: 35,
-      medecinsPresents: 4,
-      patientsAttente: 2,
-      attenteMoyenne: 18,
+      saturation: stats.saturation ?? stats.tauxSaturation ?? 0,
+      medecinsPresents: stats.medecinsPresents ?? 0,
+      patientsAttente: stats.patientsAttente ?? stats.patientsEnAttente ?? 0,
+      attenteMoyenne: stats.attenteMoyenne ?? stats.tempsAttenteMoyen ?? 0,
     };
+  },
+
+  async getFileAttenteData() {
+    const res = await apiRequest('/patients');
+    const patients = (res.patients || []).map((p) => {
+      const min = calcAttenteMin(p.dateArrivee);
+      const enAttente =
+        p.statut === 'en_attente_triage' || p.statut === 'en_attente_consultation';
+      return {
+        id: p.id,
+        dossier: p.numeroDossier,
+        nom: p.nom,
+        prenom: p.prenom,
+        age: p.age ?? 0,
+        priorite: p.dossierActif?.priorite || null,
+        statut: p.statut,
+        statutSql: p.statut,
+        arrivee: formatHeure(p.dateArrivee),
+        attente: enAttente ? `${min} min` : '—',
+      };
+    });
+
+    return { patients };
   },
 
   async getAccueilData() {
@@ -138,7 +147,7 @@ export const urgenceService = {
         sexe: p.sexe || 'M',
         telephone: p.telephone || '',
         motifAdmission: p.dossierActif?.motifAdmission || '',
-        priorite: p.dossierActif?.priorite || null,
+        // Priorité volontairement absente de la vue administrative Accueil (secret médical)
         statut,
         statutSql: p.statut,
         arrivee: formatHeure(p.dateArrivee),
@@ -265,7 +274,9 @@ export const urgenceService = {
     if (estReevaluation) {
       await apiRequest(`/patients/${targetId}/aggravation`, {
         method: 'PATCH',
-      }).catch(() => {});
+      }).catch((err) => {
+        console.error('Acquittement alerte aggravation non effectué :', err);
+      });
     }
 
     window.dispatchEvent(new Event('dossicom:db-updated'));
@@ -359,13 +370,9 @@ export const urgenceService = {
   },
 
   async getPatientDashboardData(user = null) {
-    let patients;
-    try {
-      const res = await apiRequest('/patients');
-      patients = res.patients || [];
-    } catch {
-      patients = [];
-    }
+    // Propage les erreurs API au lieu de simuler "aucun dossier"
+    const res = await apiRequest('/patients');
+    const patients = res.patients || [];
 
     const db = getLocalDB();
     const myPatients = user
@@ -383,6 +390,7 @@ export const urgenceService = {
         consignes: p.dossierActif?.compteRendu || p.dossierActif?.diagnostic || '',
       }));
 
+    // Temporaire (localStorage) tant que les routes PostgreSQL /reclamations ne sont pas créées
     const reclamations = user
       ? (db.reclamations || []).filter((r) => reclamationMatchesUser(r, user))
       : [];
@@ -395,11 +403,15 @@ export const urgenceService = {
           etapeIndex: mapEtapePatient(actif.statut),
           motif: actif.dossierActif?.motifAdmission || 'Admission aux urgences',
           niveauUrgence: actif.dossierActif?.priorite || null,
+          position: actif.position ?? actif.rang ?? null,
           box: actif.litActuel?.numeroBox || null,
           medecin: actif.dossierActif?.medecinResponsable?.name || null,
           heureArrivee: formatHeure(actif.dateArrivee),
           createdAt: actif.dateArrivee,
           consignes: actif.dossierActif?.compteRendu || '',
+          examensAutorises: Array.isArray(actif.dossierActif?.examensAutorises)
+            ? actif.dossierActif.examensAutorises
+            : [],
         }
       : null;
 
@@ -410,26 +422,37 @@ export const urgenceService = {
     };
   },
 
-  async signalerAggravation(patientIdOrDossier) {
+  async signalerAggravation(patientIdOrDossier, motif = '') {
     let targetId = patientIdOrDossier;
-    if (!targetId || String(targetId).startsWith('DOS-')) {
-      const res = await apiRequest('/patients');
-      const actif =
-        (res.patients || []).find((p) => p.statut !== 'sorti') ||
-        (res.patients || [])[0];
-      targetId = actif?.id;
-    }
 
     if (!targetId) {
-      throw new Error('Aucun dossier patient actif trouvé.');
+      throw new Error('Aucun dossier patient actif n’est identifié.');
+    }
+
+    if (String(targetId).startsWith('DOS-')) {
+      const res = await apiRequest('/patients');
+      const found = (res.patients || []).find(
+        (p) => p.numeroDossier === String(targetId)
+      );
+      if (!found?.id) {
+        throw new Error(`Dossier ${targetId} introuvable côté serveur.`);
+      }
+      targetId = found.id;
     }
 
     await apiRequest(`/patients/${targetId}/aggravation`, {
       method: 'POST',
+      body: JSON.stringify(motif ? { motif } : {}),
     });
     window.dispatchEvent(new Event('dossicom:db-updated'));
   },
 
+  // Alias utilisé par PatientDashboard.jsx
+  async signalerAggravationPatient({ dossierId, motif }) {
+    return this.signalerAggravation(dossierId, motif);
+  },
+
+  // Temporaire (localStorage) — à migrer vers PostgreSQL pour un usage multi-postes
   async envoyerAvisOuReclamation({ type, objet, message, user }) {
     const db = getLocalDB();
     const cleanMessage = String(message || '').trim();
@@ -469,18 +492,23 @@ export const urgenceService = {
 
   async getResponsableData() {
     const resPatients = await apiRequest('/patients');
-    const resLits = await apiRequest('/lits').catch(() => ({ data: [] }));
+    const resLits = await apiRequest('/lits');
     const db = getLocalDB();
 
     const list = resPatients.patients || [];
+    const litsRaw = Array.isArray(resLits)
+      ? resLits
+      : resLits?.data || resLits?.lits || [];
 
-    const salles = (resLits.data || []).map((lit) => ({
+    const salles = litsRaw.map((lit) => ({
       id: lit.id,
-      nom: lit.codeBox,
-      zone: lit.zone,
+      nom: lit.codeBox || lit.numeroBox || lit.nom || `Box ${lit.id}`,
+      zone: lit.zone || '',
       etat: lit.statut === 'maintenance' ? 'maintenance' : 'operationnelle',
+      etatAffichage:
+        lit.statut === 'maintenance' ? 'En maintenance' : 'Opérationnelle',
       patientActuel: lit.patientAffecte || null,
-      depuis: lit.statut === 'maintenance' ? 'Aujourd’hui' : '—',
+      depuis: lit.statut === 'maintenance' ? 'En cours' : '—',
     }));
 
     const journal = list.map((p) => ({
@@ -496,37 +524,38 @@ export const urgenceService = {
 
     return {
       patientsEnAttente: list.filter((p) => p.statut !== 'sorti').length,
-      salles: salles.length > 0 ? salles : db.salles,
+      salles,
       reclamations: db.reclamations || [],
       journal,
     };
   },
 
+  // Temporaire (localStorage) — à migrer vers PostgreSQL pour un usage multi-postes
   async repondreReclamation(id, texteReponse) {
     const db = getLocalDB();
     const rec = (db.reclamations || []).find((r) => r.id === id);
-    if (rec) {
-      rec.statut = 'Traité';
-      rec.reponse = texteReponse;
-      saveLocalDB(db);
-      window.dispatchEvent(new Event('dossicom:db-updated'));
+    if (!rec) {
+      throw new Error(`Réclamation ${id} introuvable.`);
     }
+    rec.statut = 'Traité';
+    rec.reponse = texteReponse;
+    saveLocalDB(db);
+    window.dispatchEvent(new Event('dossicom:db-updated'));
   },
 
-  async toggleMaintenanceSalle(salleId) {
-    try {
-      await apiRequest(`/lits/${salleId}/statut`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          statut: 'maintenance',
-        }),
-      });
-      window.dispatchEvent(new Event('dossicom:db-updated'));
-    } catch (error) {
-      console.error('Erreur bascule maintenance lit :', error);
-    }
+  // Bascule réelle maintenance ↔ disponible, sans avaler les erreurs
+  async toggleMaintenanceSalle(salleId, etatActuel) {
+    const nouveauStatut =
+      etatActuel === 'maintenance' ? 'disponible' : 'maintenance';
+
+    await apiRequest(`/lits/${salleId}/statut`, {
+      method: 'PATCH',
+      body: JSON.stringify({ statut: nouveauStatut }),
+    });
+    window.dispatchEvent(new Event('dossicom:db-updated'));
   },
 
+  // Temporaire (localStorage) — à migrer vers PostgreSQL pour un usage multi-postes
   async signalerProblemeService({ auteurRole, categorie, salle, urgence, description }) {
     const db = getLocalDB();
     const nextId = `SIG-${Date.now()}`;

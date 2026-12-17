@@ -1,103 +1,148 @@
-import { createContext, useContext, useEffect, useRef, useCallback, useState } from 'react';
+/* eslint-disable react-refresh/only-export-components */
+import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { io } from 'socket.io-client';
 
-/**
- * SocketContext — Connexion temps réel Socket.io (Phase 4).
- *
- * Synchronisation instantanée entre les postes : un patient ajouté à
- * l'Accueil apparaît immédiatement sur l'écran de l'Infirmier, sans
- * recharger la page.
- *
- * Événements émis par le serveur :
- *  - 'patients:update'  : liste des patients / dossiers modifiée
- *  - 'lits:update'      : état des box modifié
- *  - 'stats:update'     : indicateurs publics modifiés
- *  - 'alerts:update'    : alerte d'aggravation signalée / traitée
- */
+const SocketContext = createContext({
+  socket: null,
+  connected: false,
+  lastEvent: null,
+});
 
-const SocketContext = createContext(null);
+const SOCKET_EVENTS = [
+  'patients:update',
+  'lits:update',
+  'stats:update',
+  'alerts:update',
+];
 
-// URL du serveur backend (même que l'API), configurable via .env
-const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000';
+const LOCALHOST_URL_REGEX =
+  /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i;
 
-// Singleton : une seule connexion Socket.io pour toute l'application
-let socketSingleton = null;
-const getSocket = () => {
-  if (!socketSingleton) {
-    socketSingleton = io(SOCKET_URL, {
-      reconnection: true,
-      reconnectionDelay: 3000,
-      timeout: 10000,
-    });
+function getSameOrigin() {
+  return typeof window !== 'undefined' ? window.location.origin : '';
+}
+
+function resolveSocketUrl() {
+  let resolved;
+
+  const explicit = (import.meta.env.VITE_SOCKET_URL || '').trim();
+  if (explicit) {
+    resolved = explicit.replace(/\/+$/, '');
+  } else {
+    const apiUrl = (import.meta.env.VITE_API_URL || '').trim();
+    if (apiUrl) {
+      if (/^https?:\/\//i.test(apiUrl)) {
+        try {
+          resolved = new URL(apiUrl).origin;
+        } catch {
+          resolved = apiUrl.replace(/\/+$/, '').replace(/\/api$/i, '');
+        }
+      } else {
+        // Chemin relatif (ex. "/api") -> même origine que la page
+        resolved = getSameOrigin();
+      }
+    } else {
+      resolved = import.meta.env.PROD
+        ? getSameOrigin()
+        : 'http://localhost:5000';
+    }
   }
-  return socketSingleton;
-};
+
+  if (import.meta.env.PROD && LOCALHOST_URL_REGEX.test(resolved)) {
+    console.warn(
+      `URL Socket.IO locale détectée (${resolved}) dans un build de production. Retirez VITE_SOCKET_URL / VITE_API_URL pointant vers localhost avant npm run build.`
+    );
+  }
+
+  return resolved;
+}
+
+function readToken() {
+  try {
+    return localStorage.getItem('token') || null;
+  } catch {
+    return null;
+  }
+}
 
 export function SocketProvider({ children }) {
-  const [socket] = useState(() => getSocket());
+  const [socket] = useState(() =>
+    io(resolveSocketUrl(), {
+      autoConnect: false,
+      withCredentials: true,
+      reconnectionDelayMax: 10000,
+      auth: (cb) => {
+        cb({ token: readToken() });
+      },
+    })
+  );
 
-  // Indicateur de connexion exposé aux composants (bandeau "hors ligne")
+  const [connected, setConnected] = useState(false);
+  const [lastEvent, setLastEvent] = useState(null);
+
   useEffect(() => {
-    const handleConnect = () => {
-      window.__DOSSICOM_SOCKET_CONNECTED = true;
-    };
-    const handleDisconnect = () => {
-      window.__DOSSICOM_SOCKET_CONNECTED = false;
-    };
+    const handleConnect = () => setConnected(true);
+    const handleDisconnect = () => setConnected(false);
+    const handleConnectError = () => setConnected(false);
 
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
+    socket.on('connect_error', handleConnectError);
+
+    const eventHandlers = SOCKET_EVENTS.map((eventName) => {
+      const handler = (payload) => {
+        setLastEvent({ event: eventName, payload, at: Date.now() });
+        if (eventName !== 'stats:update') {
+          window.dispatchEvent(new Event('dossicom:db-updated'));
+        }
+      };
+      socket.on(eventName, handler);
+      return [eventName, handler];
+    });
+
+    const reconnectWithCurrentToken = () => {
+      socket.disconnect().connect();
+    };
+
+    const handleStorage = (e) => {
+      if (e.key === 'token' || e.key === null) {
+        reconnectWithCurrentToken();
+      }
+    };
+
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener('dossicom:auth-changed', reconnectWithCurrentToken);
+
+    socket.connect();
 
     return () => {
       socket.off('connect', handleConnect);
       socket.off('disconnect', handleDisconnect);
+      socket.off('connect_error', handleConnectError);
+      eventHandlers.forEach(([eventName, handler]) => {
+        socket.off(eventName, handler);
+      });
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener(
+        'dossicom:auth-changed',
+        reconnectWithCurrentToken
+      );
+      socket.disconnect();
     };
   }, [socket]);
 
-  /**
-   * S'abonner à un événement temps réel.
-   * Retourne la fonction de désabonnement (compatible useEffect).
-   */
-  const subscribe = useCallback(
-    (event, handler) => {
-      if (!socket) return () => {};
-      socket.on(event, handler);
-      return () => socket.off(event, handler);
-    },
-    [socket]
+  const value = useMemo(
+    () => ({ socket, connected, lastEvent }),
+    [socket, connected, lastEvent]
   );
 
   return (
-    <SocketContext.Provider value={{ socket, subscribe, url: SOCKET_URL }}>
-      {children}
-    </SocketContext.Provider>
+    <SocketContext.Provider value={value}>{children}</SocketContext.Provider>
   );
 }
 
-// eslint-disable-next-line react-refresh/only-export-components
 export function useSocket() {
-  const context = useContext(SocketContext);
-  if (!context) {
-    throw new Error("useSocket doit être utilisé à l'intérieur d'un SocketProvider");
-  }
-  return context;
+  return useContext(SocketContext);
 }
 
-/**
- * Hook : exécute handler à chaque émission de l'événement temps réel.
- * Le handler est mémorisé pour éviter les désabonnements en cascade.
- */
-// eslint-disable-next-line react-refresh/only-export-components
-export function useSocketEvent(event, handler) {
-  const { subscribe } = useSocket();
-  const savedHandler = useRef(handler);
-
-  useEffect(() => {
-    savedHandler.current = handler;
-  }, [handler]);
-
-  useEffect(() => {
-    const unsubscribe = subscribe(event, (...args) => savedHandler.current(...args));
-    return unsubscribe;
-  }, [event, subscribe]);
-}
+export default SocketContext;

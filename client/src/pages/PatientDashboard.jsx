@@ -9,7 +9,7 @@ const ETAPES_PASSAGE = [
   { id: 4, label: 'Sortie', detail: 'Consignes remises' },
 ];
 
-const STORAGE_KEY_AGGRAVATION = 'dossicom_patient_aggravation_alerts';
+const AGGRAVATION_COOLDOWN_SEC = 60;
 
 const getStepIndexFromStatut = (statut = '') => {
   const s = String(statut).toLowerCase();
@@ -106,6 +106,7 @@ export default function PatientDashboard() {
   const [historique, setHistorique] = useState([]);
   const [reclamations, setReclamations] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
 
   // États formulaire Avis & réclamations
@@ -121,6 +122,8 @@ export default function PatientDashboard() {
   // États alerte immédiate "Mon état s'aggrave"
   const [submittingAggravation, setSubmittingAggravation] = useState(false);
   const [alerteAggravationEnvoyee, setAlerteAggravationEnvoyee] = useState(null);
+  const [erreurAggravation, setErreurAggravation] = useState('');
+  const [cooldownRestant, setCooldownRestant] = useState(0);
 
   useEffect(() => {
     if (!user) return;
@@ -136,39 +139,23 @@ export default function PatientDashboard() {
         setDossierActif(actif);
         setHistorique(Array.isArray(data?.historique) ? data.historique : []);
         setReclamations(Array.isArray(data?.reclamations) ? data.reclamations : []);
+        setLoadError('');
 
-        // Calcul ou récupération de la position dans la file
-        if (actif) {
-          if (actif.position || actif.rang) {
-            setPositionFile(actif.position || actif.rang);
-          } else if (typeof urgenceService.getAccueilData === 'function') {
-            try {
-              const accueilData = await urgenceService.getAccueilData();
-              const enAttente = (accueilData?.patients || []).filter(
-                (p) => p.statut === 'En attente' || p.statut === 'Nouveau'
-              );
-              const numeroDossier = String(actif.numero || actif.id || '');
-              const idx = enAttente.findIndex(
-                (p) =>
-                  String(p.dossier) === numeroDossier ||
-                  String(p.id) === String(actif.id)
-              );
-              if (isMounted) {
-                setPositionFile(idx >= 0 ? idx + 1 : 1);
-              }
-            } catch {
-              if (isMounted) setPositionFile(1);
-            }
-          }
-        } else {
-          setPositionFile(null);
-        }
-      } catch {
+        // Position strictement issue de la réponse dédiée au patient (sans appel /accueil ni repli fictif)
+        const rang =
+          actif?.position ??
+          actif?.rang ??
+          actif?.positionFile ??
+          data?.position ??
+          null;
+        setPositionFile(
+          typeof rang === 'number' && rang > 0 ? rang : null
+        );
+      } catch (err) {
         if (!isMounted) return;
-        setDossierActif(null);
-        setHistorique([]);
-        setReclamations([]);
-        setPositionFile(null);
+        setLoadError(
+          err?.message || 'Impossible de charger votre dossier pour le moment.'
+        );
       } finally {
         if (isMounted) {
           setLoading(false);
@@ -188,6 +175,18 @@ export default function PatientDashboard() {
       window.removeEventListener('dossicom:db-updated', handleDbUpdated);
     };
   }, [user, refreshTick]);
+
+  // Décompte anti-double-clic après envoi d'une alerte d'aggravation
+  const isCooldownActive = cooldownRestant > 0;
+  useEffect(() => {
+    if (!isCooldownActive) return;
+
+    const timer = setInterval(() => {
+      setCooldownRestant((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [isCooldownActive]);
 
   const handleRecChange = (e) => {
     const { name, value } = e.target;
@@ -222,15 +221,33 @@ export default function PatientDashboard() {
 
       setFormRec({ type: 'Avis', objet: '', message: '' });
       setFormSuccess('Votre message a bien été transmis au responsable du service.');
+      window.dispatchEvent(new Event('dossicom:db-updated'));
     } catch (err) {
-      setFormError(err.message || 'Une erreur est survenue lors de l’envoi.');
+      setFormError(err?.message || 'Une erreur est survenue lors de l’envoi.');
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleSignalerAggravation = async () => {
-    if (submittingAggravation) return;
+    if (submittingAggravation || cooldownRestant > 0) return;
+
+    setErreurAggravation('');
+
+    const dossierRef = currentDossier?.id || currentDossier?.numero;
+    if (!dossierRef) {
+      setErreurAggravation(
+        'Aucun dossier actif n’est rattaché à votre compte. En cas d’urgence, présentez-vous immédiatement au guichet ou appelez le 190.'
+      );
+      return;
+    }
+
+    if (typeof urgenceService.signalerAggravationPatient !== 'function') {
+      setErreurAggravation(
+        'Le service d’alerte temps réel n’est pas encore connecté au serveur. Présentez-vous immédiatement au guichet ou auprès de l’équipe soignante.'
+      );
+      return;
+    }
 
     setSubmittingAggravation(true);
     const heure = new Date().toLocaleTimeString('fr-FR', {
@@ -241,47 +258,20 @@ export default function PatientDashboard() {
       'Aggravation de l’état signalée par le patient — réévaluation immédiate demandée';
 
     try {
-      const dossierRef =
-        currentDossier?.numero || currentDossier?.id || 'Patient connecté';
-
-      if (typeof urgenceService.signalerAggravationPatient === 'function') {
-        await urgenceService.signalerAggravationPatient({
-          dossierId: dossierRef,
-          motif: motifAlerte,
-          user,
-        });
-      } else if (typeof urgenceService.envoyerAvisOuReclamation === 'function') {
-        await urgenceService.envoyerAvisOuReclamation({
-          type: 'Alerte aggravation',
-          objet: `Aggravation état patient (${dossierRef})`,
-          message: motifAlerte,
-          user,
-        });
-      }
-
-      try {
-        const existing = JSON.parse(
-          localStorage.getItem(STORAGE_KEY_AGGRAVATION) || '[]'
-        );
-        localStorage.setItem(
-          STORAGE_KEY_AGGRAVATION,
-          JSON.stringify([
-            {
-              id: `AGG-${Date.now()}`,
-              dossier: dossierRef,
-              patient: displayName,
-              motif: motifAlerte,
-              heure,
-            },
-            ...(Array.isArray(existing) ? existing : []),
-          ])
-        );
-      } catch {
-        // Ignore les erreurs de stockage local
-      }
+      await urgenceService.signalerAggravationPatient({
+        dossierId: dossierRef,
+        motif: motifAlerte,
+        user,
+      });
 
       window.dispatchEvent(new Event('dossicom:db-updated'));
       setAlerteAggravationEnvoyee({ heure, motif: motifAlerte });
+      setCooldownRestant(AGGRAVATION_COOLDOWN_SEC);
+    } catch (err) {
+      setErreurAggravation(
+        err?.message ||
+          'Échec de transmission de l’alerte. Présentez-vous immédiatement au guichet des urgences ou appelez le 190.'
+      );
     } finally {
       setSubmittingAggravation(false);
     }
@@ -327,7 +317,7 @@ export default function PatientDashboard() {
     if (!currentDossier) return '—';
     if (activeStepIndex >= 3) return 'Sortie validée';
     if (activeStepIndex === 2) return 'En salle de soins';
-    if (!positionFile) return 'En cours de calcul';
+    if (!positionFile) return 'Non communiquée';
     return positionFile === 1
       ? '1er dans la file'
       : `${positionFile}e dans la file`;
@@ -368,6 +358,22 @@ export default function PatientDashboard() {
             </span>
           </div>
         </div>
+
+        {loadError && (
+          <div
+            role="alert"
+            className="rounded-2xl border-l-4 border-l-[#C8102E] border border-[#C8102E]/30 bg-white p-4 shadow-sm flex items-center justify-between gap-3"
+          >
+            <p className="text-sm font-medium text-[#C8102E]">{loadError}</p>
+            <button
+              type="button"
+              onClick={() => setRefreshTick((prev) => prev + 1)}
+              className="text-xs font-semibold text-[#0B2A5B] hover:underline shrink-0 cursor-pointer"
+            >
+              Réessayer
+            </button>
+          </div>
+        )}
 
         {/* Confirmation d'alerte aggravation en haut de page */}
         {alerteAggravationEnvoyee && (
@@ -560,12 +566,9 @@ export default function PatientDashboard() {
                 Aucune consigne active en dehors d’un passage aux urgences.
               </div>
             ) : (
-              <div className="rounded-xl border border-[#0E7C86]/30 bg-[#0E7C86]/5 p-4 space-y-2">
+              <div className="rounded-xl border border-[#0E7C86]/30 bg-[#0E7C86]/5 p-4">
                 <p className="text-sm text-[#0B2A5B] leading-relaxed">
                   {consignesActives}
-                </p>
-                <p className="text-[11px] text-[#5B6675]">
-                  En cas d’examen prescrit, merci de rester à jeun jusqu’à l’accord de l’équipe médicale.
                 </p>
               </div>
             )}
@@ -698,13 +701,19 @@ export default function PatientDashboard() {
 
             <form onSubmit={handleRecSubmit} className="space-y-3 mb-6">
               {formError && (
-                <div className="rounded-xl border border-[#C8102E]/30 bg-[#C8102E]/10 px-3.5 py-2.5 text-xs font-medium text-[#C8102E]">
+                <div
+                  role="alert"
+                  className="rounded-xl border border-[#C8102E]/30 bg-[#C8102E]/10 px-3.5 py-2.5 text-xs font-medium text-[#C8102E]"
+                >
                   {formError}
                 </div>
               )}
 
               {formSuccess && (
-                <div className="rounded-xl border border-[#0E7C86]/30 bg-[#0E7C86]/10 px-3.5 py-2.5 text-xs font-medium text-[#0E7C86]">
+                <div
+                  role="status"
+                  className="rounded-xl border border-[#0E7C86]/30 bg-[#0E7C86]/10 px-3.5 py-2.5 text-xs font-medium text-[#0E7C86]"
+                >
                   {formSuccess}
                 </div>
               )}
@@ -843,7 +852,7 @@ export default function PatientDashboard() {
 
             <button
               type="button"
-              disabled={submittingAggravation}
+              disabled={submittingAggravation || cooldownRestant > 0}
               onClick={handleSignalerAggravation}
               className="inline-flex items-center justify-center gap-2.5 rounded-xl bg-[#C8102E] hover:bg-[#a50d26] text-white text-sm font-bold px-5 py-3 shadow-sm transition-colors shrink-0 disabled:opacity-60 cursor-pointer"
             >
@@ -851,10 +860,21 @@ export default function PatientDashboard() {
               <span>
                 {submittingAggravation
                   ? 'Envoi de l’alerte...'
-                  : 'Mon état s’aggrave'}
+                  : cooldownRestant > 0
+                    ? `Alerte envoyée (${cooldownRestant} s)`
+                    : 'Mon état s’aggrave'}
               </span>
             </button>
           </div>
+
+          {erreurAggravation && (
+            <div
+              role="alert"
+              className="rounded-xl border border-[#C8102E]/40 bg-[#C8102E]/10 px-4 py-2.5 text-xs font-semibold text-[#C8102E]"
+            >
+              {erreurAggravation}
+            </div>
+          )}
 
           {alerteAggravationEnvoyee && (
             <div

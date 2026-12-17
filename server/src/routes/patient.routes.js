@@ -36,9 +36,14 @@ router.get(
 /**
  * @route   GET /api/patients/:id
  * @desc    Dossier complet d'un patient
- * @access  Authentifié
+ * @access  Authentifié (contrôle d'accès et de propriété dans le contrôleur)
  */
-router.get('/:id', verifyToken, getPatientById);
+router.get(
+  '/:id',
+  verifyToken,
+  checkRole(['accueil', 'infirmier', 'medecin', 'responsable', 'patient']),
+  getPatientById
+);
 
 /**
  * @route   PATCH /api/patients/:id/triage

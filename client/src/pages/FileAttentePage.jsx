@@ -6,6 +6,67 @@ import { urgenceService } from '../services/urgenceService';
 
 const FILTRES_STATUT = ['Tous', 'Nouveau', 'En attente', 'En consultation'];
 
+const normaliserStatut = (statut = '') => {
+  const s = String(statut).trim().toLowerCase();
+  if (
+    s === 'sorti' ||
+    s.includes('clot') ||
+    s.includes('clôt') ||
+    s.includes('termin')
+  ) {
+    return 'Sorti';
+  }
+  if (
+    s === 'en_attente_triage' ||
+    s === 'nouveau' ||
+    s.includes('à trier') ||
+    s.includes('a trier')
+  ) {
+    return 'Nouveau';
+  }
+  if (
+    s === 'en_attente_consultation' ||
+    s === 'en_attente' ||
+    s.includes('attente') ||
+    s.includes('trié') ||
+    s === 'trie'
+  ) {
+    return 'En attente';
+  }
+  if (s === 'en_consultation' || s.includes('consult')) {
+    return 'En consultation';
+  }
+  return statut || 'Nouveau';
+};
+
+const getNomPatient = (item) => {
+  if (item.nom || item.prenom) {
+    return `${item.nom ? item.nom.toUpperCase() : ''} ${item.prenom || ''}`.trim();
+  }
+  return item.patient || item.patientNom || 'Patient';
+};
+
+const estSalleLibre = (statut) => {
+  const s = String(statut || '').toLowerCase();
+  return (
+    s.includes('disponible') ||
+    s.includes('libre') ||
+    s.includes('operationnelle') ||
+    s.includes('opérationnelle')
+  );
+};
+
+const getBadgeSalle = (statut) => {
+  const s = String(statut || '').toLowerCase();
+  if (s.includes('maintenance') || s.includes('hors')) {
+    return 'bg-[#C8102E]/15 text-[#C8102E]';
+  }
+  if (s.includes('occup') || s.includes('utilis')) {
+    return 'bg-[#B85C00]/15 text-[#B85C00]';
+  }
+  return 'bg-[#1B7F4B]/15 text-[#1B7F4B]';
+};
+
 export default function FileAttentePage() {
   const { user } = useAuth();
   const role = user?.role || '';
@@ -16,57 +77,55 @@ export default function FileAttentePage() {
   const [filtreStatut, setFiltreStatut] = useState('Tous');
   const [recherche, setRecherche] = useState('');
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
     let isMounted = true;
 
     const loadFileAttente = async () => {
       try {
-        // 1. Chargement des dossiers actifs via le service existant
         let listePatients = [];
+        let listeSalles = [];
+
+        // Priorité au point d'entrée unifié (GET /api/patients filtré par rôle côté backend)
         if (typeof urgenceService.getFileAttenteData === 'function') {
           const res = await urgenceService.getFileAttenteData();
           listePatients = res?.patients || (Array.isArray(res) ? res : []);
-          if (Array.isArray(res?.salles)) setSalles(res.salles);
-        } else if (typeof urgenceService.getAccueilData === 'function') {
+          if (Array.isArray(res?.salles)) listeSalles = res.salles;
+        } else if (role === 'accueil' && typeof urgenceService.getAccueilData === 'function') {
           const accueilData = await urgenceService.getAccueilData();
           listePatients = accueilData?.patients || [];
+        } else if (role === 'infirmier' && typeof urgenceService.getInfirmierData === 'function') {
+          const infData = await urgenceService.getInfirmierData();
+          listePatients = infData?.patients || infData?.aTrier || [];
+        } else if (role === 'medecin' && typeof urgenceService.getMedecinData === 'function') {
+          const medData = await urgenceService.getMedecinData();
+          listePatients = medData?.patients || medData?.dossiers || [];
+        } else if (role === 'responsable' && typeof urgenceService.getResponsableData === 'function') {
+          const respData = await urgenceService.getResponsableData();
+          listePatients = respData?.patients || [];
+          listeSalles = Array.isArray(respData?.salles) ? respData.salles : [];
         }
 
-        // 2. Enrichissement avec les priorités P1-P4 pour les rôles soignants / supervision
-        if (!isAccueil && typeof urgenceService.getInfirmierData === 'function') {
-          try {
-            const infData = await urgenceService.getInfirmierData();
-            const mapPriorites = new Map();
-            (infData?.aTrier || []).forEach((item) => {
-              if (item.priorite) mapPriorites.set(item.id, item.priorite);
-            });
-            listePatients = listePatients.map((p) => ({
-              ...p,
-              priorite: p.priorite || mapPriorites.get(p.dossier) || mapPriorites.get(p.id),
-            }));
-          } catch {
-            // Conserve la liste de base si l'endpoint infirmier n'est pas accessible
-          }
-        }
-
-        // 3. Chargement de l'état des salles / boxes si disponible
-        if (typeof urgenceService.getResponsableData === 'function') {
-          try {
-            const respData = await urgenceService.getResponsableData();
-            if (isMounted && Array.isArray(respData?.salles)) {
-              setSalles(respData.salles);
-            }
-          } catch {
-            // Ignore si non accessible pour ce rôle
-          }
-        }
+        const normalises = listePatients.map((p) => ({
+          ...p,
+          dossier: p.dossier || p.numero || p.id,
+          arrivee: p.arrivee || p.heureArrivee || '—',
+          priorite: p.priorite || p.niveauUrgence || null,
+          statut: normaliserStatut(p.statut),
+        }));
 
         if (isMounted) {
-          setPatients(listePatients);
+          setPatients(normalises);
+          setSalles(listeSalles);
+          setErrorMsg('');
         }
       } catch (err) {
-        console.error('Erreur chargement file d’attente :', err);
+        if (isMounted) {
+          setErrorMsg(
+            err?.message || 'Impossible de charger la file d’attente pour le moment.'
+          );
+        }
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -78,14 +137,12 @@ export default function FileAttentePage() {
       isMounted = false;
       window.removeEventListener('dossicom:db-updated', loadFileAttente);
     };
-  }, [isAccueil]);
+  }, [role]);
 
-  const patientsActifs = patients.filter(
-    (p) => p.statut !== 'Clôturé' && p.statut !== 'Sorti'
-  );
+  const patientsActifs = patients.filter((p) => p.statut !== 'Sorti');
 
   const patientsFiltres = patientsActifs.filter((p) => {
-    const texte = `${p.dossier || ''} ${p.nom || ''} ${p.prenom || ''}`.toLowerCase();
+    const texte = `${p.dossier || ''} ${getNomPatient(p)}`.toLowerCase();
     if (!texte.includes(recherche.toLowerCase())) return false;
     if (filtreStatut === 'Tous') return true;
     return p.statut === filtreStatut;
@@ -96,8 +153,8 @@ export default function FileAttentePage() {
   const nbEnConsultation = patientsActifs.filter(
     (p) => p.statut === 'En consultation'
   ).length;
-  const sallesLibres = salles.filter(
-    (s) => s.statut === 'Disponible' || s.statut === 'Libre'
+  const sallesLibres = salles.filter((s) =>
+    estSalleLibre(s.etatAffichage || s.statut || s.etat)
   ).length;
 
   const badgeStatut = (statut) => {
@@ -140,6 +197,22 @@ export default function FileAttentePage() {
           </Link>
         </div>
       </div>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="dossi-card border-l-4 border-l-[#C8102E] p-4 flex items-center justify-between gap-4"
+        >
+          <p className="text-sm font-medium text-[#C8102E]">{errorMsg}</p>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new Event('dossicom:db-updated'))}
+            className="text-xs font-semibold text-[#0B2A5B] hover:underline shrink-0 cursor-pointer"
+          >
+            Réessayer
+          </button>
+        </div>
+      )}
 
       {/* 4 Indicateurs clés de la file */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -267,19 +340,13 @@ export default function FileAttentePage() {
             <tbody className="divide-y divide-[#D5DEEA] text-sm">
               {loading ? (
                 <tr>
-                  <td
-                    colSpan={isAccueil ? 6 : 6}
-                    className="py-8 text-center text-[#5B6675]"
-                  >
+                  <td colSpan={6} className="py-8 text-center text-[#5B6675]">
                     Chargement de la file d’attente...
                   </td>
                 </tr>
               ) : patientsFiltres.length === 0 ? (
                 <tr>
-                  <td
-                    colSpan={isAccueil ? 6 : 6}
-                    className="py-8 text-center text-[#5B6675]"
-                  >
+                  <td colSpan={6} className="py-8 text-center text-[#5B6675]">
                     Aucun patient dans la file d’attente pour ce filtre.
                   </td>
                 </tr>
@@ -290,7 +357,7 @@ export default function FileAttentePage() {
                       {item.dossier}
                     </td>
                     <td className="py-3.5 px-5 font-medium text-slate-900">
-                      {item.nom?.toUpperCase()} {item.prenom}
+                      {getNomPatient(item)}
                       {item.age ? (
                         <span className="text-xs text-[#5B6675] ml-1.5">
                           ({item.age} ans)
@@ -305,7 +372,9 @@ export default function FileAttentePage() {
                         {item.priorite ? (
                           <PriorityBadge level={item.priorite} size="sm" />
                         ) : (
-                          <span className="text-xs text-[#5B6675]">En attente triage</span>
+                          <span className="text-xs text-[#5B6675]">
+                            En attente triage
+                          </span>
                         )}
                       </td>
                     )}
@@ -351,8 +420,8 @@ export default function FileAttentePage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {salles.map((salle, idx) => {
-              const estLibre =
-                salle.statut === 'Disponible' || salle.statut === 'Libre';
+              const libelleEtat =
+                salle.etatAffichage || salle.statut || salle.etat || 'Disponible';
               return (
                 <div
                   key={salle.id || idx}
@@ -360,20 +429,18 @@ export default function FileAttentePage() {
                 >
                   <div>
                     <p className="font-bold text-sm text-[#0B2A5B]">
-                      {salle.nom || salle.libelle || `Box ${idx + 1}`}
+                      {salle.nom || salle.libelle || salle.id || `Box ${idx + 1}`}
                     </p>
                     <p className="text-xs text-[#5B6675] mt-0.5">
                       {salle.type || 'Consultation'}
                     </p>
                   </div>
                   <span
-                    className={`px-2.5 py-1 rounded-md text-xs font-bold ${
-                      estLibre
-                        ? 'bg-[#1B7F4B]/15 text-[#1B7F4B]'
-                        : 'bg-[#B85C00]/15 text-[#B85C00]'
-                    }`}
+                    className={`px-2.5 py-1 rounded-md text-xs font-bold ${getBadgeSalle(
+                      libelleEtat
+                    )}`}
                   >
-                    {salle.statut}
+                    {libelleEtat}
                   </span>
                 </div>
               );

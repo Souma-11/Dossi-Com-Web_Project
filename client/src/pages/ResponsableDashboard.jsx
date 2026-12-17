@@ -2,37 +2,13 @@ import { useEffect, useState } from 'react';
 import { StatusBadge } from '../components/ui/PriorityBadge';
 import { urgenceService } from '../services/urgenceService';
 
-const STORAGE_KEY_SALLES_OVERRIDES = 'dossicom_responsable_salles_overrides';
-
-const loadSallesOverrides = () => {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY_SALLES_OVERRIDES);
-    const parsed = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
+const formatReference = (id) => {
+  const value = String(id ?? '');
+  if (value.length > 10 && /^(SIG|REC)-\d{8,}$/i.test(value)) {
+    return `${value.slice(0, 4)}…${value.slice(-4)}`;
   }
+  return value;
 };
-
-const saveSallesOverrides = (overrides) => {
-  try {
-    localStorage.setItem(STORAGE_KEY_SALLES_OVERRIDES, JSON.stringify(overrides));
-  } catch {
-    // Ignore les erreurs de stockage local
-  }
-};
-
-const applyOverridesToSalles = (listeSalles, overrides) =>
-  listeSalles.map((salle) => {
-    const ov = overrides[salle.id];
-    if (!ov) return salle;
-    return {
-      ...salle,
-      etat: ov.etat,
-      etatAffichage: ov.etatAffichage,
-      depuis: ov.depuis,
-    };
-  });
 
 export default function ResponsableDashboard() {
   const [patientsEnAttente, setPatientsEnAttente] = useState(0);
@@ -46,6 +22,7 @@ export default function ResponsableDashboard() {
 
   const [journal, setJournal] = useState([]);
   const [filtreJournal, setFiltreJournal] = useState('');
+  const [loading, setLoading] = useState(true);
   const [notification, setNotification] = useState('');
   const [erreurAction, setErreurAction] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -58,15 +35,18 @@ export default function ResponsableDashboard() {
         const data = await urgenceService.getResponsableData();
         if (!isMounted || !data) return;
 
-        const overrides = loadSallesOverrides();
-        const listeSalles = Array.isArray(data.salles) ? data.salles : [];
-
         setPatientsEnAttente(data.patientsEnAttente ?? 0);
-        setSalles(applyOverridesToSalles(listeSalles, overrides));
+        setSalles(Array.isArray(data.salles) ? data.salles : []);
         setReclamations(Array.isArray(data.reclamations) ? data.reclamations : []);
         setJournal(Array.isArray(data.journal) ? data.journal : []);
       } catch (err) {
-        console.error('Erreur chargement espace responsable :', err);
+        if (isMounted) {
+          setErreurAction(
+            err?.message || 'Impossible de charger les données de supervision.'
+          );
+        }
+      } finally {
+        if (isMounted) setLoading(false);
       }
     };
 
@@ -101,16 +81,20 @@ export default function ResponsableDashboard() {
 
     setSubmitting(true);
     setErreurAction('');
+    setNotification('');
     try {
       await urgenceService.repondreReclamation(
         reclamationOuverte.id,
         texteReponse.trim()
       );
       setNotification(
-        `Réponse enregistrée pour ${reclamationOuverte.type} n° ${reclamationOuverte.id}.`
+        `Réponse enregistrée pour ${reclamationOuverte.type} n° ${formatReference(
+          reclamationOuverte.id
+        )}.`
       );
       setReclamationOuverte(null);
       setTexteReponse('');
+      window.dispatchEvent(new Event('dossicom:db-updated'));
     } catch (err) {
       setErreurAction(
         err?.message || 'Erreur lors de l’enregistrement de la réponse.'
@@ -123,74 +107,31 @@ export default function ResponsableDashboard() {
   const handleToggleMaintenanceSalle = async (salle) => {
     if (!salle || salleEnCoursId) return;
 
-    const etaitEnMaintenance = salle.etat === 'maintenance';
-    const nouvelEtat = etaitEnMaintenance ? 'operationnelle' : 'maintenance';
-    const nouvelEtatAffichage = etaitEnMaintenance
-      ? 'Opérationnelle'
-      : 'En maintenance';
-    const nouveauDepuis = etaitEnMaintenance
-      ? '—'
-      : new Date().toLocaleDateString('fr-FR', {
-          day: '2-digit',
-          month: '2-digit',
-        });
-    const heureActuelle = new Date().toLocaleTimeString('fr-FR', {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
+    if (typeof urgenceService.toggleMaintenanceSalle !== 'function') {
+      setErreurAction(
+        'Action indisponible : la méthode de mise à jour des salles n’est pas connectée au serveur.'
+      );
+      return;
+    }
 
+    const etaitEnMaintenance = salle.etat === 'maintenance';
     setSalleEnCoursId(salle.id);
     setErreurAction('');
-
-    // Mise à jour immédiate de l'interface et mémorisation locale
-    const overrides = {
-      ...loadSallesOverrides(),
-      [salle.id]: {
-        etat: nouvelEtat,
-        etatAffichage: nouvelEtatAffichage,
-        depuis: nouveauDepuis,
-      },
-    };
-    saveSallesOverrides(overrides);
-
-    setSalles((prev) =>
-      prev.map((item) =>
-        item.id === salle.id
-          ? {
-              ...item,
-              etat: nouvelEtat,
-              etatAffichage: nouvelEtatAffichage,
-              depuis: nouveauDepuis,
-            }
-          : item
-      )
-    );
-
-    setJournal((prev) => [
-      {
-        heure: heureActuelle,
-        utilisateur: 'Responsable',
-        evenement: etaitEnMaintenance
-          ? 'Clôture de maintenance (salle opérationnelle)'
-          : 'Déclaration de maintenance (affectations bloquées)',
-        objet: String(salle.id),
-      },
-      ...prev,
-    ]);
-
-    setNotification(
-      etaitEnMaintenance
-        ? `Maintenance clôturée pour ${salle.id} : la salle est de nouveau opérationnelle.`
-        : `Maintenance déclarée pour ${salle.id} : les affectations sont automatiquement bloquées.`
-    );
+    setNotification('');
 
     try {
-      if (typeof urgenceService.toggleMaintenanceSalle === 'function') {
-        await urgenceService.toggleMaintenanceSalle(salle.id);
-      }
+      await urgenceService.toggleMaintenanceSalle(salle.id);
       window.dispatchEvent(new Event('dossicom:db-updated'));
+      setNotification(
+        etaitEnMaintenance
+          ? `Maintenance clôturée pour ${salle.id} : la salle est de nouveau opérationnelle.`
+          : `Maintenance déclarée pour ${salle.id} : les affectations sont automatiquement bloquées.`
+      );
     } catch (err) {
-      console.error('Synchronisation serveur maintenance salle :', err);
+      setErreurAction(
+        err?.message ||
+          `Impossible de mettre à jour l’état de ${salle.id}. Vérifiez votre connexion au serveur.`
+      );
     } finally {
       setSalleEnCoursId(null);
     }
@@ -315,7 +256,9 @@ export default function ResponsableDashboard() {
           </div>
 
           <div className="divide-y divide-[#D5DEEA] border border-[#D5DEEA] rounded-lg">
-            {reclamations.length === 0 ? (
+            {loading ? (
+              <p className="p-4 text-sm text-[#5B6675]">Chargement...</p>
+            ) : reclamations.length === 0 ? (
               <p className="p-4 text-sm text-[#5B6675]">
                 Aucun avis ou réclamation enregistré.
               </p>
@@ -333,8 +276,11 @@ export default function ResponsableDashboard() {
                     >
                       {rec.statut}
                     </span>
-                    <p className="text-sm font-medium text-slate-900 truncate tabular-nums">
-                      {rec.type} n° {rec.id} · {rec.objet}
+                    <p
+                      title={`${rec.type} n° ${rec.id} · ${rec.objet}`}
+                      className="text-sm font-medium text-slate-900 truncate tabular-nums"
+                    >
+                      {rec.type} n° {formatReference(rec.id)} · {rec.objet}
                     </p>
                   </div>
 
@@ -357,7 +303,7 @@ export default function ResponsableDashboard() {
             >
               <div className="flex items-center justify-between">
                 <p className="text-sm font-bold text-[#0B2A5B]">
-                  {reclamationOuverte.type} n° {reclamationOuverte.id}
+                  {reclamationOuverte.type} n° {formatReference(reclamationOuverte.id)}
                 </p>
                 <button
                   type="button"
@@ -408,42 +354,56 @@ export default function ResponsableDashboard() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#D5DEEA] text-sm">
-                {salles.map((salle) => {
-                  const enMaintenance = salle.etat === 'maintenance';
-                  const estEnCours = salleEnCoursId === salle.id;
-                  const statutBadge =
-                    salle.etatAffichage ||
-                    (enMaintenance ? 'maintenance' : 'operationnelle');
-                  return (
-                    <tr key={salle.id} className="hover:bg-[#EEF3F9]/50">
-                      <td className="py-3 px-4 font-bold text-[#0B2A5B]">
-                        {salle.id}
-                      </td>
-                      <td className="py-3 px-4">
-                        <StatusBadge status={statutBadge} />
-                      </td>
-                      <td className="py-3 px-4 text-[#5B6675] tabular-nums">
-                        {salle.depuis}
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          disabled={estEnCours}
-                          onClick={() => handleToggleMaintenanceSalle(salle)}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-60 ${
-                            enMaintenance ? 'btn-primary' : 'btn-secondary'
-                          }`}
-                        >
-                          {estEnCours
-                            ? '...'
-                            : enMaintenance
-                            ? 'Clôturer'
-                            : 'Déclarer'}
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {loading ? (
+                  <tr>
+                    <td colSpan={4} className="py-6 text-center text-[#5B6675]">
+                      Chargement des salles...
+                    </td>
+                  </tr>
+                ) : salles.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="py-6 text-center text-[#5B6675]">
+                      Aucune salle enregistrée.
+                    </td>
+                  </tr>
+                ) : (
+                  salles.map((salle) => {
+                    const enMaintenance = salle.etat === 'maintenance';
+                    const estEnCours = salleEnCoursId === salle.id;
+                    const statutBadge =
+                      salle.etatAffichage ||
+                      (enMaintenance ? 'maintenance' : 'operationnelle');
+                    return (
+                      <tr key={salle.id} className="hover:bg-[#EEF3F9]/50">
+                        <td className="py-3 px-4 font-bold text-[#0B2A5B]">
+                          {salle.id}
+                        </td>
+                        <td className="py-3 px-4">
+                          <StatusBadge status={statutBadge} />
+                        </td>
+                        <td className="py-3 px-4 text-[#5B6675] tabular-nums">
+                          {salle.depuis}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <button
+                            type="button"
+                            disabled={estEnCours || Boolean(salleEnCoursId)}
+                            onClick={() => handleToggleMaintenanceSalle(salle)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-60 ${
+                              enMaintenance ? 'btn-primary' : 'btn-secondary'
+                            }`}
+                          >
+                            {estEnCours
+                              ? '...'
+                              : enMaintenance
+                              ? 'Clôturer'
+                              : 'Déclarer'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
@@ -506,22 +466,30 @@ export default function ResponsableDashboard() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#D5DEEA] text-sm">
-              {journalFiltre.map((item, idx) => (
-                <tr key={idx} className="hover:bg-[#EEF3F9]/50">
-                  <td className="py-3.5 px-5 font-semibold text-[#5B6675] tabular-nums">
-                    {item.heure}
-                  </td>
-                  <td className="py-3.5 px-5 font-semibold text-[#0B2A5B]">
-                    {item.utilisateur}
-                  </td>
-                  <td className="py-3.5 px-5 text-slate-800">
-                    {item.evenement}
-                  </td>
-                  <td className="py-3.5 px-5 font-semibold text-[#0B4F9E] tabular-nums">
-                    {item.objet}
+              {journalFiltre.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="py-6 text-center text-[#5B6675]">
+                    Aucun événement correspondant.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                journalFiltre.map((item, idx) => (
+                  <tr key={idx} className="hover:bg-[#EEF3F9]/50">
+                    <td className="py-3.5 px-5 font-semibold text-[#5B6675] tabular-nums">
+                      {item.heure}
+                    </td>
+                    <td className="py-3.5 px-5 font-semibold text-[#0B2A5B]">
+                      {item.utilisateur}
+                    </td>
+                    <td className="py-3.5 px-5 text-slate-800">
+                      {item.evenement}
+                    </td>
+                    <td className="py-3.5 px-5 font-semibold text-[#0B4F9E] tabular-nums">
+                      {formatReference(item.objet)}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
